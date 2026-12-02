@@ -23,8 +23,12 @@ from .inspect import (
 )
 from .io import load_table, save_parquet
 from .reporting import (
+    FeatureExplanation,
+    FeatureGuide,
+    FeatureGuideResult,
     add_report_warning,
     describe_features_frame,
+    explain_run_features,
     update_report_contract,
 )
 from .search import (
@@ -551,6 +555,8 @@ class DataPlan:
             "identifier_columns": list(self.identifier_columns or []),
             "split_on": self.split_on,
             "joins": [asdict(join) for join in self.joins if join.decision == "accepted"],
+            **({"notes": self.notes} if self.notes else {}),
+            **({"column_notes": dict(self.column_notes)} if self.column_notes else {}),
         }
         with open(prepared / "api_plan.json", "w") as handle:
             json.dump(manifest, handle, indent=2)
@@ -861,6 +867,38 @@ class Run:
         """Leakage-safe OOF training matrix for bringing your own model."""
         return self.features.training_table(include_target=include_target)
 
+    def explain_features(
+        self,
+        model: Any = DEFAULT_MODEL,
+        *,
+        language: str = "en",
+        max_features: int = 15,
+        force: bool = False,
+    ) -> FeatureGuideResult:
+        """Generate (or return cached) plain-language Feature Breakdown for the run."""
+        resolved = (
+            gateway_model(model)
+            if isinstance(model, str) and "/" in model and ":" not in model
+            else model
+        )
+        return explain_run_features(
+            self.run_dir,
+            model=resolved,
+            language=language,
+            max_features=max_features,
+            force=force,
+        )
+
+    def feature_guide(self) -> str:
+        """Read the saved Markdown feature guide if ``explain_features()`` has been run."""
+        path = Path(self.run_dir) / "feature_guide.md"
+        if not path.exists():
+            raise ValueError(
+                "this run has no feature guide yet; call run.explain_features() or "
+                "agent.explain_features(run) first"
+            )
+        return path.read_text(encoding="utf-8")
+
 
 class Agent:
     """Feature-discovery agent for row-wise (i.i.d.) tabular datasets."""
@@ -1005,6 +1043,24 @@ class Agent:
         run = Run(run_dir)
         _warn_if_serving_rows_fail(run, plan)
         return run
+
+    def explain_features(
+        self,
+        run: Run | str | os.PathLike,
+        *,
+        language: str = "en",
+        max_features: int = 15,
+        force: bool = False,
+    ) -> FeatureGuideResult:
+        """Explain what this run's key features compute and why they help predict the target."""
+        target_run = run if isinstance(run, Run) else Run(run)
+        return explain_run_features(
+            target_run.run_dir,
+            model=self._resolved_model(),
+            language=language,
+            max_features=max_features,
+            force=force,
+        )
 
 
 class ForecastingAgent(Agent):

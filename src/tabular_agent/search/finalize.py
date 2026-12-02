@@ -547,6 +547,7 @@ def _finalize_unlocked(session: RunSession) -> dict:
             "chosen": _shipped_table(j, table_rel)["table"],
             "final_rounds": fit.rounds,
             "val_score": val_score,
+            "feature_gains": fit.feature_gains,
         },
     )
     journal.mark_finalized(session.run_dir)

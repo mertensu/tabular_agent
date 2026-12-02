@@ -48,7 +48,12 @@ X_new = run.features.transform("path/to/new.csv")    # replay on raw serving row
 run.features.save("my_features")                     # standalone, model-free export
 pipe = ta.FeaturePipeline.load("my_features")
 
-# 2. Ready-to-serve LightGBM bundle
+# 2. Explain what the learned features compute & why they help (cached feature_guide.md)
+guide = agent.explain_features(run)                  # or language="de"
+print(guide.markdown)
+print(guide.to_dataframe())
+
+# 3. Ready-to-serve LightGBM bundle
 preds = run.bundle.predict("path/to/new.csv")
 run.bundle.save("my_model")
 ```
