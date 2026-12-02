@@ -12,11 +12,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import (
+from tabular_agent.search import journal
+from tabular_agent.search.finalize import finalize_run
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import (
     fit_encoding,
-    finalize_run,
     inspect_data,
     transform_features,
 )
@@ -269,30 +269,19 @@ def test_set_holdout_is_write_once(tmp_path):
 # ---------------------------------------------------------------- the verdict
 
 
-def test_finalize_scores_every_terminal_candidate_once(sealed):
-    """The winner *and* the models it was picked over, on the same sealed rows.
-
-    The fits already exist, so the extra numbers are free — and a winner beside
-    its runners-up is the selected-vs-unselected pair 0039 and 0040 could only
-    get from a Kaggle submission."""
+def test_finalize_scores_terminal_winner_and_refit_once(sealed):
+    """The train-only winner and the work+val refit are scored once on the sealed rows."""
     inspect_data(sealed)
     fit_encoding(sealed, ["city"], "frequency")
     out = finalize_run(sealed)
 
     record = journal.load(sealed.run_dir)["holdout"]
     assert record["n_rows"] == 60
-    assert len(record["scores"]) >= 2
-    # Exactly one of them is the candidate the *search* crowned. Since 0044 that
-    # is no longer the same row as the one that ships, and both are kept: this is
-    # the one 0039's optimism-of-the-selected series is measured on.
+    assert len(record["scores"]) == 1
     selected = [e for e in record["scores"] if e["selected"]]
     assert len(selected) == 1
     assert selected[0]["experiment_id"] == out["best_experiment_id"]
 
-    # And the gap on the finalize result belongs to whatever the bundle predicts
-    # with, which is where the reader looks first.
-    # That is the refit; the work-only fit of the same configuration keeps the
-    # `shipped` mark in `scores`, and the optimism, because validation scored it.
     shipped = [e for e in record["scores"] if e.get("shipped")]
     assert len(shipped) == 1
     assert out["holdout_score"] == record["shipped_refit"]["holdout_score"]
@@ -301,14 +290,10 @@ def test_finalize_scores_every_terminal_candidate_once(sealed):
 
 
 def test_optimism_is_positive_when_validation_flattered(tmp_path):
-    """One direction, always: positive means the validation half overstated. Every
-    measurement in this project so far points that way, and a field that flips
-    sign with the metric is read wrong exactly once."""
-    from tabular_agent.harness.tools import _gain
+    """One direction, always: positive means the validation half overstated."""
+    from tabular_agent.search.ruler import gain as _gain
 
-    # logloss: lower is better, so a *higher* sealed score means val flattered.
     assert _gain(0.30, 0.40, "logloss") > 0
-    # auc: higher is better, so a *lower* sealed score means val flattered.
     assert _gain(0.80, 0.70, "auc") > 0
 
 
@@ -330,18 +315,17 @@ def test_the_sealed_score_never_picks_the_winner(sealed):
 
 
 def test_the_report_prints_both_numbers_and_the_gap(sealed):
-    """Reporting only the sealed score would throw away the diagnostic. The gap
-    *is* the measurement no run has ever had."""
+    """Reporting only the sealed score would throw away the diagnostic."""
     inspect_data(sealed)
     fit_encoding(sealed, ["city"], "frequency")
     out = finalize_run(sealed)
 
     text = open(os.path.join(sealed.run_dir, out["report_path"])).read()
-    assert "Shipped validation score" in text
-    assert "Shipped test score (scored once)" in text
-    assert "## What the search cost" in text
-    assert "These rows ranked nothing" in text
-    assert "| validation | test |" in text
+    assert "Validation score" in text
+    assert "Holdout score (scored once)" in text
+    assert "## Holdout check" in text
+    assert "Holdout rows ranked nothing" in text
+    assert "| validation | holdout |" in text
 
 
 def test_a_run_without_a_seal_finalizes_unchanged(tmp_path):

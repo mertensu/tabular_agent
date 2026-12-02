@@ -11,11 +11,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import fit_encoding, inspect_data, train_tabular_model
+from tabular_agent.search import journal
+from tabular_agent.search.finalize import finalize_run
+from tabular_agent.search.ruler import load_lineage
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import fit_encoding, inspect_data
 from tabular_agent.io import load_table
-from tabular_agent.pipeline import load_bundle, predict_bundle
+from tabular_agent.features import load_bundle, predict_bundle
 from tabular_agent.taskspec import TaskSpec
 
 ALL_STATS = ["mean", "std", "median", "count"]
@@ -111,11 +113,8 @@ def test_a_model_trained_on_them_can_still_be_served(session):
     """
     inspect_data(session)
     encoded = fit_encoding(session, columns=["cat"], method="target", stats=ALL_STATS)
-    trained = train_tabular_model(session, table=encoded["table"], model_type="lgbm")
-    assert trained.get("unservable") is not True
-    assert trained["val_score"] is not None
-
-    from tabular_agent.harness.tools import finalize_run
+    assert encoded.get("unservable") is not True
+    assert encoded["probe_score"] is not None
 
     finalize_run(session)
     bundle = load_bundle(session.ctx.path("bundle", "_").rsplit("/", 1)[0])
@@ -129,10 +128,7 @@ def test_a_model_trained_on_them_can_still_be_served(session):
 def test_a_category_unseen_at_predict_time_gets_a_defined_value_for_every_statistic(session):
     inspect_data(session)
     encoded = fit_encoding(session, columns=["cat"], method="target", stats=ALL_STATS)
-    lineage_of = __import__(
-        "tabular_agent.harness.tools", fromlist=["_load_lineage"]
-    )._load_lineage
-    pipeline = lineage_of(session.resolve_table(encoded["table"]), "regression")
+    pipeline = load_lineage(session.resolve_table(encoded["table"]), "regression")
 
     unseen = pd.DataFrame({"cat": ["never-seen"], "noise": [0.0]})
     out = pipeline.transform(unseen)

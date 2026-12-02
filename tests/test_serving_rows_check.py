@@ -14,9 +14,10 @@ import pytest
 
 import tabular_agent as ta
 from tabular_agent.api import _warn_if_serving_rows_fail
-from tabular_agent.harness import journal
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import _shipped_table, finalize_run, transform_features
+from tabular_agent.search import journal
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.finalize import _shipped_table, finalize_run
+from tabular_agent.search.tools import transform_features
 from tabular_agent.taskspec import TaskSpec
 
 # Training days are 0..499 and serving days 600..649. The lookup covers what the
@@ -37,7 +38,7 @@ WORKS = (
 )
 
 
-def _session(tmp_path, *, with_serving=True, profile="full"):
+def _session(tmp_path, *, with_serving=True):
     rng = np.random.default_rng(0)
     n = 2000
     store = rng.choice(["s1", "s2", "s3", "s4"], size=n)
@@ -65,14 +66,14 @@ def _session(tmp_path, *, with_serving=True, profile="full"):
         str(tmp_path / "run"), path,
         TaskSpec(target="sales", task_type="regression", metric="rmse", n_splits=3,
                  forecast_horizon=1),
-        split_on="day", serving_path=serving_path, profile=profile,
+        split_on="day", serving_path=serving_path,
     )
 
 
 def test_code_that_raises_only_on_the_serving_rows_is_refused(tmp_path):
     session = _session(tmp_path)
 
-    with pytest.raises(ValueError, match="raised on the rows this model will be asked to predict"):
+    with pytest.raises(ValueError, match="raised on the serving rows"):
         transform_features(session, FAILS_LATER)
 
     assert journal.load(session.run_dir).get("tables") in (None, [])
@@ -118,7 +119,7 @@ def test_a_later_step_is_checked_on_serving_rows_replayed_through_its_parent(tmp
     parent = transform_features(session, WORKS)
     uses_parent = FAILS_LATER.replace("df['day'].map", "(df['day'] + df['day_mod_7'] * 0).map")
 
-    with pytest.raises(ValueError, match="asked to predict"):
+    with pytest.raises(ValueError, match="raised on the serving rows"):
         transform_features(session, uses_parent, table=parent["table"])
 
 
@@ -167,7 +168,7 @@ def test_a_bundle_that_cannot_predict_the_serving_table_is_reported(tmp_path):
     assert "Serving table cannot be predicted" in (tmp_path / "run_report.md").read_text()
 
 
-def test_the_shipped_table_is_named_with_the_probe_choice_it_overrode():
+def test_the_shipped_table_names_its_id_and_steps():
     j = {
         "tables": [
             {"id": "t1", "path": "tables/t1.parquet", "source_table": "data/work.parquet",
@@ -175,31 +176,15 @@ def test_the_shipped_table_is_named_with_the_probe_choice_it_overrode():
             {"id": "t2", "path": "tables/t2.parquet", "source_table": "tables/t1.parquet",
              "method": "history"},
         ],
-        "terminal_selection": {"table": "tables/t1.parquet", "chosen": "t1",
-                               "probe_choice": "t2", "scores": {"t1": 3.004, "t2": 3.058}},
     }
-
-    out = _shipped_table(None, j, "tables/t1.parquet")
-
-    assert out["table"] == "t1"
-    assert out["steps"] == ["t1: transform"]
-    assert out["probe_choice"] == "t2"
-    assert out["fitted_scores"] == {"t1": 3.004, "t2": 3.058}
-    assert "t1, not t2" in out["note"]
-
-
-def test_the_shipped_table_needs_no_note_when_the_probe_agreed():
-    j = {"tables": [{"id": "t1", "path": "tables/t1.parquet",
-                     "source_table": "data/work.parquet", "method": "transform"}],
-         "terminal_selection": {"probe_choice": "t1", "scores": {"t1": 3.0}}}
-
-    out = _shipped_table(None, j, "tables/t1.parquet")
-
-    assert out == {"table": "t1", "steps": ["t1: transform"]}
+    assert _shipped_table(j, "tables/t2.parquet") == {
+        "table": "t2",
+        "steps": ["t1: transform", "t2: history"],
+    }
 
 
 def test_finalize_names_the_table_that_shipped(tmp_path):
-    session = _session(tmp_path, with_serving=False, profile="minimal")
+    session = _session(tmp_path, with_serving=False)
     transform_features(session, WORKS)
 
     out = finalize_run(session)

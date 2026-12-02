@@ -1,8 +1,22 @@
-"""tabular_agent: leakage-safe tabular-ML core."""
+"""tabular_agent: leakage-safe feature discovery and replayable tabular pipelines."""
 
-from .api import Agent, Bundle, DataPlan, ForecastingAgent, JoinProposal, Run
-from .capability_review import capability_backlog
-from .explain import Explanation
+from .api import (
+    Agent,
+    Bundle,
+    DataPlan,
+    FeaturePipeline,
+    ForecastingAgent,
+    JoinProposal,
+    Run,
+)
 
-__all__ = ["Agent", "Bundle", "DataPlan", "Explanation", "ForecastingAgent", "JoinProposal", "Run", "capability_backlog"]
-__version__ = "0.1.0"
+__all__ = [
+    "Agent",
+    "Bundle",
+    "DataPlan",
+    "FeaturePipeline",
+    "ForecastingAgent",
+    "JoinProposal",
+    "Run",
+]
+__version__ = "0.2.0"

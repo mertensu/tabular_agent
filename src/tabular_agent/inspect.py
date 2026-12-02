@@ -7,7 +7,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from .encoders import to_periods
+from .features import to_periods
 from .io import load_table
 
 #: Low-cardinality categoricals get their actual values listed. Without this an

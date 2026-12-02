@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 from tabular_agent.cv import make_folds
-from tabular_agent.encoders import (
+from tabular_agent.features import (
     ENCODER_CLASSES,
     HistoryEncoder,
     fit_history,
@@ -194,7 +194,7 @@ def test_the_fitting_path_takes_no_offsets_and_no_latest(panel, ordered_folds):
     """
     import inspect
 
-    from tabular_agent.harness.tools import fit_history as tool
+    from tabular_agent.search.tools import fit_history as tool
 
     for fn in (fit_history, tool):
         params = inspect.signature(fn).parameters
@@ -304,7 +304,7 @@ def test_the_encoder_survives_a_round_trip(panel):
 
 
 def test_it_replays_through_a_pipeline(panel, ordered_folds):
-    from tabular_agent.pipeline import Pipeline
+    from tabular_agent.features import Pipeline
 
     _, enc = fit_history(panel, ["store"], "sales", "date", folds=ordered_folds,
                          windows=[(4, "mean")], forecast_horizon=1)
@@ -663,7 +663,7 @@ def test_a_lagged_bundle_written_before_the_rule_still_emits_its_lags(panel):
 def test_such_a_bundle_replays_through_a_whole_pipeline(panel):
     """End to end, because `from_dict` being right is not the same as the bundle
     that wraps it being right."""
-    from tabular_agent.pipeline import Pipeline
+    from tabular_agent.features import Pipeline
 
     fitted_then = HistoryEncoder(["store"], "sales", "date", windows=[(3, "mean")],
                                  keep=10, latest=True).fit(panel)
@@ -711,7 +711,7 @@ def test_windows_are_frozen_per_fold_like_everything_else(panel, ordered_folds):
 
 def test_a_text_history_value_is_refused_rather_than_read_as_missing():
     from tabular_agent.cv import make_folds
-    from tabular_agent.encoders import fit_history
+    from tabular_agent.features import fit_history
 
     days = pd.date_range("2017-01-01", periods=120)
     df = pd.DataFrame({"store": "a", "date": days,

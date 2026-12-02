@@ -11,8 +11,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import (
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import (
     fit_group_stats,
     fit_history,
     inspect_data,

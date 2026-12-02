@@ -8,8 +8,8 @@ import pytest
 
 import tabular_agent as ta
 import tabular_agent.api as public_api
-from tabular_agent.encoders import FrequencyEncoder
-from tabular_agent.pipeline import Pipeline
+from tabular_agent.features import FrequencyEncoder
+from tabular_agent.features import Pipeline
 from tabular_agent.inspect import profile_collection
 
 
@@ -255,7 +255,7 @@ def test_bundle_predict_replays_static_join(monkeypatch, tmp_path):
 
 def test_agent_run_delegates_to_session_and_finalizer(monkeypatch, tmp_path):
     frame = pd.DataFrame({"x": range(20), "target": np.arange(20, dtype=float)})
-    agent = ta.Agent(model=object(), run_root=tmp_path, profile="minimal")
+    agent = ta.Agent(model=object(), run_root=tmp_path)
     plan = agent.inspect(frame)
     plan.target = "target"
     plan.serving_columns = ["x"]
@@ -284,7 +284,7 @@ def test_agent_run_delegates_to_session_and_finalizer(monkeypatch, tmp_path):
     result = agent.run(plan)
 
     assert Path(result.run_dir).parent == tmp_path
-    assert called["session"].profile == "minimal"
+    assert called["session"].workflow == "iid"
     assert called["session"].serving_columns == ["x"]
     assert called["session"].split_on is None
     assert called["model"] is agent.model
@@ -292,7 +292,7 @@ def test_agent_run_delegates_to_session_and_finalizer(monkeypatch, tmp_path):
 
 def test_a_crashed_agent_run_is_still_finalized_and_the_error_raised(monkeypatch, tmp_path):
     frame = pd.DataFrame({"x": np.linspace(0.0, 1.0, 50), "target": np.linspace(10.0, 20.0, 50)})
-    agent = ta.Agent(model=object(), run_root=tmp_path, profile="minimal")
+    agent = ta.Agent(model=object(), run_root=tmp_path)
     plan = agent.inspect(frame)
     plan.target = "target"
     plan.serving_columns = ["x"]
@@ -314,12 +314,14 @@ def test_a_crashed_agent_run_is_still_finalized_and_the_error_raised(monkeypatch
 
 def test_public_exports():
     assert ta.Agent is public_api.Agent
+    assert ta.ForecastingAgent is public_api.ForecastingAgent
     assert ta.DataPlan is public_api.DataPlan
+    assert ta.FeaturePipeline is public_api.FeaturePipeline
     assert ta.Bundle is public_api.Bundle
-    assert ta.capability_backlog is not None
+    assert ta.Run is public_api.Run
 
 
-def test_facade_minimal_run_finalizes_and_predicts_end_to_end(tmp_path):
+def test_facade_run_finalizes_and_predicts_end_to_end(tmp_path):
     from pydantic_ai.models.test import TestModel
 
     frame = pd.DataFrame(
@@ -331,7 +333,6 @@ def test_facade_minimal_run_finalizes_and_predicts_end_to_end(tmp_path):
     agent = ta.Agent(
         model=TestModel(call_tools=[]),
         run_root=tmp_path,
-        profile="minimal",
     )
     plan = agent.inspect(frame)
     plan.target = "target"
@@ -350,8 +351,10 @@ def test_facade_minimal_run_finalizes_and_predicts_end_to_end(tmp_path):
     assert len(predictions) == 3
     assert np.isfinite(predictions).all()
     assert "#" in run.report()
-    assert "<!doctype html>" in run.report("html")
-    assert run.report_path().name == "run_report.html"
+    assert run.report_path().name == "run_report.md"
+    assert run.report_path("json").name == "run_report.json"
+    with pytest.raises(ValueError, match="markdown"):
+        run.report("html")
     report_data = json.loads(run.report("json"))
     assert report_data["summary"]["validation_score"] is not None
     assert report_data["serving_contract"]["target"] == "target"
@@ -512,7 +515,6 @@ def test_forecasting_agent_passes_explicit_workflow_to_shared_engine(monkeypatch
     agent.run(plan)
     session = called["session"]
     assert session.workflow == "forecast"
-    assert session.profile == "full"
     assert session.split_on == "Date"
     assert session.split_record()["forecast_horizon"] == 7
     assert session.split_record()["workflow"] == "forecast"
@@ -584,10 +586,9 @@ def test_forecasting_agent_is_public():
     assert ta.ForecastingAgent is public_api.ForecastingAgent
 
 
-@pytest.mark.parametrize("profile", ["minimal", "full"])
-def test_a_poisson_plan_ships_a_poisson_bundle_end_to_end(tmp_path, profile):
-    """The owner's objective reaches every fit: the run ranks on Poisson deviance,
-    the shipped members fit a Poisson loss, and explain() reports in log space."""
+def test_a_poisson_plan_ships_a_poisson_bundle_end_to_end(tmp_path):
+    """The owner's objective reaches every fit: the run ranks on Poisson deviance
+    and the shipped LightGBM model fits a Poisson loss."""
     from pydantic_ai.models.test import TestModel
 
     rng = np.random.default_rng(0)
@@ -596,7 +597,7 @@ def test_a_poisson_plan_ships_a_poisson_bundle_end_to_end(tmp_path, profile):
     # A few recording errors, spread over both halves of the split: the run must
     # train and score around them without the owner cleaning anything.
     frame.loc[::60, "count"] = -3.0
-    agent = ta.Agent(model=TestModel(call_tools=[]), run_root=tmp_path, profile=profile)
+    agent = ta.Agent(model=TestModel(call_tools=[]), run_root=tmp_path)
     plan = agent.inspect(frame)
     plan.target = "count"
     plan.serving_columns = ["x"]
@@ -607,17 +608,10 @@ def test_a_poisson_plan_ships_a_poisson_bundle_end_to_end(tmp_path, profile):
     run = agent.run(plan)
 
     assert json.loads(run.report("json"))["summary"]["metric"] == "poisson_deviance"
-    for member in run.bundle._bundle["models"]:
-        params = member.get_params() if hasattr(member, "get_params") else {}
-        loss = params.get("objective") or params.get("loss_function")
-        if loss is None:  # the linear member: impute -> scale -> Poisson GLM
-            loss = type(member.steps[-1][1].estimator_).__name__
-        assert loss in {"poisson", "count:poisson", "Poisson",
-                        "PoissonRegressor", "_PoissonAlphaSearch"}
+    model = run.bundle._bundle["model"]
+    assert model.get_params().get("objective") == "poisson"
     predictions = run.bundle.predict(frame[["x"]])
     assert (predictions > 0).all()
-    explanation = run.bundle.explain(frame[["x"]].iloc[:5])
-    assert explanation.space == "log(target)"
 
 
 def test_default_agent_seals_an_audit_slice():

@@ -9,15 +9,14 @@ prevent).
 
 import pytest
 
-from tabular_agent.harness import journal
-from tabular_agent.harness.brief import MAX_LISTED_TABLES, render_brief
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.stop import StopPolicy
-from tabular_agent.harness.tools import (
+from tabular_agent.search import journal
+from tabular_agent.search.brief import MAX_LISTED_TABLES, render_brief
+from tabular_agent.search.finalize import finalize_run
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.stop import StopPolicy
+from tabular_agent.search.tools import (
     fit_encoding,
-    finalize_run,
     inspect_data,
-    train_tabular_model,
     transform_features,
 )
 from tabular_agent.taskspec import TaskSpec
@@ -55,7 +54,7 @@ def test_it_states_the_task_the_metric_and_its_direction(session):
     """The agent cannot rank anything without the direction, and a resumed one
     has no way to know it: `inspect_data` reported it to somebody else."""
     inspect_data(session)
-    train_tabular_model(session, model_type="baseline")
+    fit_encoding(session, ["city"], "frequency")
 
     brief = render_brief(session)
     assert "'price'" in brief
@@ -176,7 +175,7 @@ def test_it_is_rendered_from_the_journal_and_holds_nothing_of_its_own(session):
     """No state, no cache, no side effect: two calls on an unchanged run dir must
     produce the same string, and calling it must not change the run."""
     inspect_data(session)
-    train_tabular_model(session, model_type="baseline")
+    fit_encoding(session, ["city"], "frequency")
 
     before = journal.load(session.run_dir)
     first = render_brief(session)
@@ -190,9 +189,7 @@ def test_a_fresh_session_object_on_the_same_run_dir_sees_the_same_brief(session)
     """The actual episode boundary: a new process, a new RunSession, one journal.
     If this diverges, the brief is remembering something instead of rendering it."""
     inspect_data(session)
-    train_tabular_model(session, model_type="baseline")
-    enc = fit_encoding(session, ["city"], "frequency")
-    train_tabular_model(session, table=enc["table"], model_type="lgbm")
+    fit_encoding(session, ["city"], "frequency")
 
     resumed = RunSession(session.run_dir, session.source_path, TaskSpec(target="price"))
     assert render_brief(resumed) == render_brief(session)

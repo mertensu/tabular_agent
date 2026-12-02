@@ -9,7 +9,7 @@ Since 0035 the unit is the table, not the experiment — see the module docstrin
 in `stop.py` for why the two levels collapsed into one.
 """
 
-from tabular_agent.harness.stop import (
+from tabular_agent.search.stop import (
     StopPolicy,
     advisory,
     best_table,
@@ -107,7 +107,7 @@ def test_a_missing_standard_error_floors_the_bar_rather_than_raising_it():
     would confidently understate what actually varies. Zero noise makes every
     positive gain count, which spends experiments rather than ending a run early
     on a number we cannot compute."""
-    from tabular_agent.harness.stop import _noise
+    from tabular_agent.search.stop import _noise
 
     assert _noise({"probe_se": 0.03}) == 0.03
     assert _noise({"probe_se": None}) == 0.0

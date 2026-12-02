@@ -148,8 +148,7 @@ def default_metric(task_type: str, y: pd.Series, objective: str | None = None) -
 
 
 def resolve_taskspec(spec: TaskSpec, y: pd.Series) -> ResolvedSpec:
-    from .probe import default_target_transform
-    from .target import TARGET_TRANSFORMS
+    from .target import TARGET_TRANSFORMS, default_target_transform
 
     # A declared count is a regression, whatever the detector would guess: a
     # slow seller's daily sales take a handful of integer values and would

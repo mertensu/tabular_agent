@@ -10,62 +10,29 @@ import pytest
 
 pytest.importorskip("pydantic_ai")
 
-from tabular_agent.harness.agent import DEFAULT_MODEL, build_agent  # noqa: E402
+from tabular_agent.search.agent import DEFAULT_MODEL, build_agent  # noqa: E402
 
 EXPECTED_TOOLS = {
     "inspect_data",
+    "explore_data",
+    "explore_residuals",
+    "explore_journal",
     "fit_encoding",
-    # Fits a per-group statistic of a non-target column out of fold and stores
-    # it. Cannot see the target (it is refused as a `value`), and the stored
-    # mapping is a lookup, so it cannot become batch-dependent at predict.
     "fit_group_stats",
-    # Stores each group's recent past and replays it as a value plus its age.
-    # May point at the target, where the others may not — a lag of the target can
-    # only come from stored history, never from a served frame. History is frozen
-    # per fold at the end of the training prefix, so a validation row reads what a
-    # served row the same distance ahead would; and it is refused outright on
-    # unordered runs, where that freeze would mean nothing.
     "fit_history",
-    # Aggregates a declared second input per row, counting only the records
-    # observed a stated lead before that row. The one tool that reads a file the
-    # agent cannot otherwise reach — and it never returns rows from it, only
-    # aggregates, so the stream stays outside the agent's read surface. Safe for a
-    # different reason than `fit_history`: the restriction is backward from each
-    # row individually, so no fold freeze is needed and none would help. Refused
-    # on unordered runs, and refused below the declared forecast horizon, where
-    # the column would be built from knowledge no scored row could have.
     "fit_stream_aggregate",
     "transform_features",
-    # Runs agent-written code that *can* see the target, which is only safe
-    # because nothing it produces is replayed: it selects work-half rows to fit
-    # on, and the validation half never passes through it.
     "filter_rows",
-    # The fixed probe may measure a different, exactly invertible target
-    # definition. It exposes only serving-known column names, never target code,
-    # and does not choose a model.
-    "fit_reference_target",
-    # No model-selection tool: since 0035 the harness fixes the probe and
-    # enumerates model families at finalize.
-    # Refits on columns the agent already has, and returns scores. It cannot
-    # reach anything building a table cannot.
-    "explain_table",
-    # Runs agent-written code, but read-only: the frame it builds comes from a
-    # table that already exists, and its result has no persistence path, so it
-    # cannot produce a feature or reach a row training could not.
-    "explore_table",
-    # Sees the run's records only — no rows at all, so nothing to gate.
-    "explore_journal",
+    "compose_tables",
+    "prune_steps",
     "finalize_run",
 }
 
-#: Forecast-only tools, on top of EXPECTED_TOOLS. Aggregates a *future-known*
-#: covariate forward across the horizon, per series and delivered block (0091).
-#: Forecast-only because it needs a horizon and a declared future-known column,
-#: neither of which the iid or general workflow has — so it is not in
-#: EXPECTED_TOOLS (the general surface) and is added to it only for a forecast.
 FORECAST_ONLY_TOOLS = {
     "fit_future_covariate_window",
 }
+
+IID_TOOLS = EXPECTED_TOOLS - {"fit_history", "fit_stream_aggregate"}
 
 
 def test_the_agent_has_exactly_the_leakage_safe_tools():
@@ -75,40 +42,27 @@ def test_the_agent_has_exactly_the_leakage_safe_tools():
 
 def test_every_tool_returns_a_summary_not_a_table():
     """Slow context growth (§19.1) depends on this: dict out, never a DataFrame."""
-    import inspect as _inspect
+    from typing import get_type_hints
 
-    from tabular_agent.harness import tools
+    from tabular_agent.search import diagnostics, finalize, tools
 
+    modules = (tools, diagnostics, finalize)
     for name in EXPECTED_TOOLS | FORECAST_ONLY_TOOLS:
-        sig = _inspect.signature(getattr(tools, name))
-        assert sig.return_annotation is dict, f"{name} must return a compact dict"
+        fn = next(getattr(m, name) for m in modules if hasattr(m, name))
+        hints = get_type_hints(fn)
+        assert hints.get("return") is dict, f"{name} must return a compact dict"
 
 
 def test_the_prompt_does_not_describe_the_reader_to_itself():
     """Second person throughout: naming the reader in the third person is wasted words."""
-    from tabular_agent.harness.instructions import SYSTEM_PROMPT
+    from tabular_agent.search.instructions import SYSTEM_PROMPT
 
     assert "agent" not in SYSTEM_PROMPT.lower()
 
 
-def test_the_prompt_introduces_no_vocabulary_of_its_own():
-    """Every noun in it must already be one the tools force.
-
-    Words like "block", "parent" and "branch" have each been introduced here at
-    some point and each had to be removed again: they name something that already
-    has a name, and the reader is left holding two words for one thing. The tools
-    speak in tables, columns and `source_table`; so does this.
-    """
-    from tabular_agent.harness.instructions import SYSTEM_PROMPT
-
-    prompt = SYSTEM_PROMPT.lower()
-    for word in ("block", "parent", "branch", "lineage", "node", "step in the chain"):
-        assert word not in prompt, f"{word!r} is vocabulary the tools do not use"
-
-
 def test_the_prompt_does_not_repeat_what_a_tool_docstring_already_says():
     """Per-tool facts ride along with the tool; the prompt is for what spans tools."""
-    from tabular_agent.harness.instructions import SYSTEM_PROMPT
+    from tabular_agent.search.instructions import SYSTEM_PROMPT
 
     agent = build_agent()
     prompt = " ".join(SYSTEM_PROMPT.lower().split())
@@ -116,7 +70,7 @@ def test_the_prompt_does_not_repeat_what_a_tool_docstring_already_says():
         for sentence in (tool.function_schema.description or "").split("."):
             words = " ".join(sentence.lower().split())
             if len(words.split()) < 8:
-                continue  # too short to be a meaningful duplicate
+                continue
             assert words not in prompt, f"{name}'s docstring is repeated in the prompt"
 
 
@@ -132,9 +86,9 @@ def test_the_run_state_reaches_the_model_only_once_there_is_a_run(tmp_path):
     import pandas as pd
     from pydantic_ai.models.test import TestModel
 
-    from tabular_agent.harness.agent import Deps
-    from tabular_agent.harness.session import RunSession
-    from tabular_agent.harness.tools import fit_encoding, inspect_data
+    from tabular_agent.search.agent import Deps
+    from tabular_agent.search.session import RunSession
+    from tabular_agent.search.tools import fit_encoding, inspect_data
     from tabular_agent.taskspec import TaskSpec
 
     rng = np.random.default_rng(0)
@@ -174,7 +128,7 @@ def test_default_model_is_swappable():
 
 def test_key_file_is_found_from_a_subdirectory(tmp_path, monkeypatch):
     """Notebooks run with CWD set to their own folder, not the repo root."""
-    from tabular_agent.harness.agent import load_api_key
+    from tabular_agent.search.agent import load_api_key
 
     (tmp_path / "config.env").write_text("# comment\nREQUESTY_API_KEY=abc123\n")
     sub = tmp_path / "notebooks"
@@ -186,7 +140,7 @@ def test_key_file_is_found_from_a_subdirectory(tmp_path, monkeypatch):
 
 
 def test_env_var_wins_over_the_file(tmp_path, monkeypatch):
-    from tabular_agent.harness.agent import load_api_key
+    from tabular_agent.search.agent import load_api_key
 
     (tmp_path / "config.env").write_text("REQUESTY_API_KEY=from_file\n")
     monkeypatch.chdir(tmp_path)
@@ -196,7 +150,7 @@ def test_env_var_wins_over_the_file(tmp_path, monkeypatch):
 
 
 def test_missing_key_says_what_to_do(tmp_path, monkeypatch):
-    from tabular_agent.harness.agent import load_api_key
+    from tabular_agent.search.agent import load_api_key
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("REQUESTY_API_KEY", raising=False)
@@ -209,9 +163,9 @@ def test_a_bad_argument_is_retryable_not_fatal(tmp_path):
     import pandas as pd
     from pydantic_ai import ModelRetry
 
-    from tabular_agent.harness.agent import _retryable
-    from tabular_agent.harness.session import RunSession
-    from tabular_agent.harness.tools import fit_encoding, inspect_data
+    from tabular_agent.search.agent import _retryable
+    from tabular_agent.search.session import RunSession
+    from tabular_agent.search.tools import fit_encoding, inspect_data
     from tabular_agent.taskspec import TaskSpec
 
     path = str(tmp_path / "d.csv")
@@ -228,9 +182,9 @@ def test_code_the_model_wrote_badly_is_retryable_too(tmp_path):
     import pandas as pd
     from pydantic_ai import ModelRetry
 
-    from tabular_agent.harness.agent import _retryable
-    from tabular_agent.harness.session import RunSession
-    from tabular_agent.harness.tools import inspect_data, transform_features
+    from tabular_agent.search.agent import _retryable
+    from tabular_agent.search.session import RunSession
+    from tabular_agent.search.tools import inspect_data, transform_features
     from tabular_agent.taskspec import TaskSpec
 
     path = str(tmp_path / "d.csv")
@@ -257,7 +211,7 @@ def test_concurrent_id_claims_never_collide(tmp_path):
     """
     import threading
 
-    from tabular_agent.harness import journal
+    from tabular_agent.search import journal
 
     run_dir = str(tmp_path / "run")
     journal.load(run_dir)  # materialise an empty journal
@@ -291,7 +245,7 @@ def test_concurrent_journal_mutations_are_one_transaction(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     import json
 
-    from tabular_agent.harness import journal
+    from tabular_agent.search import journal
 
     run_dir = str(tmp_path / "run")
     notes = [{"worker": i, "fact": f"note-{i}"} for i in range(64)]
@@ -328,7 +282,7 @@ def test_a_table_write_is_all_or_nothing(tmp_path):
 
 
 def test_a_real_bug_still_stops_the_run():
-    from tabular_agent.harness.agent import _retryable
+    from tabular_agent.search.agent import _retryable
 
     def boom():
         raise KeyError("this is a bug, not a bad argument")
@@ -343,14 +297,14 @@ def test_run_returns_none_when_request_ceiling_hit(monkeypatch, tmp_path):
     whatever was built (Rossmann 2026-09-16). The transcript is still written."""
     from pydantic_ai.exceptions import UsageLimitExceeded
 
-    from tabular_agent.harness import agent as agent_mod
+    from tabular_agent.search import agent as agent_mod
 
     class _Stub:
         def run_sync(self, *a, **k):
             raise UsageLimitExceeded("ceiling")
 
     class _Session:
-        profile = "minimal"
+        workflow = "iid"
         run_dir = str(tmp_path)
 
     monkeypatch.setattr(agent_mod, "build_agent", lambda *a, **k: _Stub())
@@ -366,7 +320,7 @@ def test_gateway_model_sets_an_explicit_output_ceiling():
     it entirely on hidden reasoning before answering — the 0089 crash
     (UnexpectedModelBehavior "Model token limit (provider default) exceeded").
     """
-    from tabular_agent.harness.agent import GATEWAY_MAX_OUTPUT_TOKENS, gateway_model
+    from tabular_agent.search.agent import GATEWAY_MAX_OUTPUT_TOKENS, gateway_model
 
     model = gateway_model("deepseek-v4.1-flash@eu", api_key="unit-test")
     assert model.settings["max_tokens"] == GATEWAY_MAX_OUTPUT_TOKENS
@@ -388,8 +342,8 @@ def test_forecast_contract_reaches_only_forecast_runs(tmp_path):
     import pandas as pd
     from pydantic_ai.models.test import TestModel
 
-    from tabular_agent.harness.agent import Deps
-    from tabular_agent.harness.session import RunSession
+    from tabular_agent.search.agent import Deps
+    from tabular_agent.search.session import RunSession
     from tabular_agent.taskspec import TaskSpec
 
     path = tmp_path / "d.csv"
@@ -422,5 +376,5 @@ def test_forecast_contract_reaches_only_forecast_runs(tmp_path):
     assert "This is a forecast" not in system_text(iid, "iid")
     text = system_text(forecast, "forecast")
     assert "This is a forecast" in text
-    assert "categorical interactions" in text
-    assert "trailing-history family" in text
+    assert "fit_history" in text
+    assert "fit_future_covariate_window" in text

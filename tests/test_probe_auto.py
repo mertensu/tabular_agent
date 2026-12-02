@@ -13,8 +13,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal, tools
-from tabular_agent.harness.session import RunSession
+from tabular_agent.search import diagnostics, finalize, journal, ruler, tools
+from tabular_agent.search.session import RunSession
 from tabular_agent.taskspec import TaskSpec
 
 
@@ -94,11 +94,11 @@ def test_encoding_and_filtering_are_scored_too(session):
 
 def test_a_table_that_cannot_be_scored_is_still_a_table(session, monkeypatch):
     """Scoring is a measurement of the artifact, not part of producing it. If the
-    ruler explodes, the agent keeps the table and hears why — 0007's shape."""
+    ruler explodes, the agent keeps the table and hears why."""
     def boom(*a, **k):
         raise RuntimeError("no ruler today")
 
-    monkeypatch.setattr(tools, "fit_probe", boom)
+    monkeypatch.setattr(ruler, "fit_search_ruler", boom)
     out = tools.transform_features(session, "def transform_features(df):\n"
                                             "    df = df.copy()\n"
                                             "    df['z'] = df['x1'] * 2\n"
@@ -113,7 +113,7 @@ def test_the_tables_frame_carries_the_scores(session):
                                       "    df = df.copy()\n"
                                       "    df['z'] = df['x1'] * 2\n"
                                       "    return df")
-    frames = tools._journal_frames(session)
+    frames = diagnostics._journal_frames(session)
     assert "probe_score" in frames["tables"].columns
     assert frames["tables"]["probe_score"].notna().all()
 
@@ -121,47 +121,25 @@ def test_the_tables_frame_carries_the_scores(session):
 def test_an_empty_run_still_has_the_probe_columns(session):
     """Declared, not inferred: `tables.sort_values("probe_score")` on a fresh run
     must return nothing rather than raise."""
-    frames = tools._journal_frames(session)
-    assert list(frames["tables"].columns) == tools._TABLE_COLUMNS
+    frames = diagnostics._journal_frames(session)
+    assert list(frames["tables"].columns) == diagnostics._TABLE_COLUMNS
 
 
-def test_the_ruler_is_on_the_terminal_ballot(session):
-    """The invariant: a run never ships a model worse than the number it selected by.
-
-    It holds by construction rather than by an assertion — the probe's own model
-    type and parameters are a terminal candidate, so the score the search was
-    ranked on is already demonstrated achievable. Porto Seguro v3 is what the
-    other arrangement costs: a table measured at gini 0.29066 by the probe,
-    packaged at 0.25389 because the ruler was not on the ballot.
-    """
-    from tabular_agent.probe import PROBE_MODEL_TYPE
-
-    assert PROBE_MODEL_TYPE in tools.TERMINAL_MODEL_TYPES
-
-
-def test_the_shipped_model_is_not_worse_than_the_winning_table_probe(session):
+def test_finalize_ships_lgbm_on_the_winning_table(session):
     tools.inspect_data(session)
-    t = tools.transform_features(session, "def transform_features(df):\n"
-                                          "    df = df.copy()\n"
-                                          "    df['z'] = df['x1'] * 2\n"
-                                          "    return df")
-    out = tools.finalize_run(session)
-
-    winner = _table_row(session, t["table"])
-    # rmsle here, so lower is better; the shipped score must not be worse than
-    # the ruler's on the table it was chosen from.
-    assert out["val_score"] <= winner["probe_score"] + 1e-9
+    tools.transform_features(session, "def transform_features(df):\n"
+                                      "    df = df.copy()\n"
+                                      "    df['z'] = df['x1'] * 2\n"
+                                      "    return df")
+    out = finalize.finalize_run(session)
+    assert out["val_score"] is not None
+    assert out["model_type"] == ruler.RULER_MODEL_TYPE
+    assert out["rounds"] >= 1
 
 
 def test_an_unservable_table_is_scored_as_unscorable(session):
-    """0030 at its new home.
-
-    A table whose lineage needs a column that will not exist at predict time
-    cannot be packaged into a bundle. `train_tabular_model` used to refuse it and
-    tell the agent; since 0035 the ruler is the first thing to touch a table, so
-    it is the only place left to say so. Left *unscored* rather than scored: an
-    unservable table must not be able to win `best_table`.
-    """
+    """A table whose lineage needs a column that will not exist at predict time
+    cannot be packaged into a bundle and is left unscored so it cannot win."""
     s = RunSession(
         session.run_dir + "_srv", session.source_path,
         TaskSpec(target="y", n_splits=3),
@@ -176,37 +154,33 @@ def test_an_unservable_table_is_scored_as_unscorable(session):
     assert out["unservable"] is True
     assert "x2" in json.dumps(out["columns_not_available_at_predict_time"])
 
-    # and it cannot win the terminal fit
-    from tabular_agent.harness.stop import best_table
+    from tabular_agent.search.stop import best_table
     j = journal.load(s.run_dir)
     assert best_table(j["tables"], "rmsle") is None
 
 
-@pytest.mark.fitted_ruler
-def test_the_terminal_phase_reproduces_the_fitted_ruler_exactly(session):
-    """The invariant, and the reason it is about the *fit* and not the model type.
-
-    Porto Seguro v4 put `PROBE_MODEL_TYPE` on the terminal ballot but fitted it
-    with the run's seed rather than the ruler's, and the result came in 0.00279 of
-    gini under the ruler on the table the ruler had chosen — lgbm moves 0.003 of
-    auc between seeds at 476k rows. So this asserts equality, not membership. Since
-    0099 the ruler is the fitted ruler that chose the table, not the probe.
-    """
-    from tabular_agent.probe import PROBE_MODEL_TYPE
-
+def test_unchanged_feature_matrix_reuses_parent_score_without_refit(session, monkeypatch):
+    """A table whose model-visible feature matrix didn't change carries forward
+    the parent score and skips a redundant LightGBM fit."""
     tools.inspect_data(session)
-    tools.transform_features(session, "def transform_features(df):\n"
-                                      "    df = df.copy()\n"
-                                      "    df['z'] = df['x1'] * 2\n"
-                                      "    return df")
-    tools.finalize_run(session)
+    first = tools.transform_features(
+        session,
+        "def transform_features(df):\n    df = df.copy()\n    df['z'] = df['x1'] * 2\n    return df",
+    )
+    calls = {"n": 0}
+    orig = ruler.fit_search_ruler
 
-    j = journal.load(session.run_dir)
-    chosen = j["terminal_selection"]
-    row = next(r for r in j["leaderboard"]
-               if r["model_type"] == PROBE_MODEL_TYPE and r["source_table"] == chosen["table"]
-               and "subsample" not in (r.get("params") or {}))
-    assert row["params"]["n_estimators"] == chosen["rounds"][chosen["chosen"]]
-    # The fitted ruler's score is rounded to 6 dp in the journal; the fit itself is
-    # bit-identical, so this is the storage precision and not a tolerance.
-    assert row["val_score"] == pytest.approx(chosen["scores"][chosen["chosen"]], abs=5e-7)
+    def counting(*a, **k):
+        calls["n"] += 1
+        return orig(*a, **k)
+
+    monkeypatch.setattr(ruler, "fit_search_ruler", counting)
+    # Adding a string-only column changes no model-visible numeric/categorical feature
+    second = tools.transform_features(
+        session,
+        "def transform_features(df):\n    df = df.copy()\n    df['raw_tag'] = 'const'\n    return df",
+        table=first["table"],
+    )
+    assert calls["n"] == 0
+    assert second["unchanged_features"] is True
+    assert second["probe_score"] == first["probe_score"]

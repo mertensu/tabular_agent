@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 
-from tabular_agent.pipeline import (
+from tabular_agent.features import (
     Pipeline, conform_input_dtypes, feature_table_bundle, input_dtypes,
 )
 

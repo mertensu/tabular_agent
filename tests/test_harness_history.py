@@ -13,15 +13,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import (
-    finalize_run,
-    fit_history,
-    train_tabular_model,
-)
+from tabular_agent.search import journal
+from tabular_agent.search.finalize import finalize_run
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import fit_history
 from tabular_agent.io import load_table
-from tabular_agent.pipeline import load_bundle, predict_bundle
+from tabular_agent.features import load_bundle, predict_bundle
 from tabular_agent.taskspec import TaskSpec
 
 
@@ -175,9 +172,8 @@ def test_no_run_can_produce_a_single_observation_column(forecasting_session):
 def test_the_bundle_predicts_rows_dated_after_every_row_it_saw(forecasting_session):
     """The serving case history exists for: a contiguous future block, unlabelled,
     later than all stored history."""
-    table = fit_history(forecasting_session, by=["store"], value="sales",
-                        windows=[[30, "mean"]], keep=40)["table"]
-    train_tabular_model(forecasting_session, table=table)
+    fit_history(forecasting_session, by=["store"], value="sales",
+                windows=[[30, "mean"]], keep=40)
     out = finalize_run(forecasting_session)
 
     bundle = load_bundle(os.path.join(forecasting_session.run_dir, out["bundle_dir"]))
@@ -198,9 +194,8 @@ def test_the_bundle_predicts_rows_dated_after_every_row_it_saw(forecasting_sessi
 def test_a_served_row_reads_history_not_its_own_batch(forecasting_session):
     """0011's property at the level that matters: one row alone and the same row
     inside a batch get the same feature."""
-    table = fit_history(forecasting_session, by=["store"], value="sales",
-                        windows=[[30, "mean"]], keep=40)["table"]
-    train_tabular_model(forecasting_session, table=table)
+    fit_history(forecasting_session, by=["store"], value="sales",
+                windows=[[30, "mean"]], keep=40)
     out = finalize_run(forecasting_session)
     bundle = load_bundle(os.path.join(forecasting_session.run_dir, out["bundle_dir"]))
 
@@ -339,11 +334,10 @@ def test_windows_need_the_task_to_declare_its_horizon(session):
 def test_a_windowed_bundle_predicts_rows_after_every_row_it_saw(forecasting_session):
     """The serving case, for the columns slice 3 adds: the window has to be
     computable from stored history alone, on rows later than all of it."""
-    table = fit_history(
+    fit_history(
         forecasting_session, by=["store"], value="sales",
         windows=[[30, "mean"], [30, "median"]], keep=40,
-    )["table"]
-    train_tabular_model(forecasting_session, table=table)
+    )
     out = finalize_run(forecasting_session)
 
     bundle = load_bundle(os.path.join(forecasting_session.run_dir, out["bundle_dir"]))
@@ -369,7 +363,7 @@ def test_a_served_window_is_the_mean_of_the_rows_own_stretch_of_stored_history(
     table = load_table(forecasting_session.resolve_table(out["table"]))
     assert "store_sales_30_mean" in table.columns
 
-    from tabular_agent.encoders import HistoryEncoder
+    from tabular_agent.features import HistoryEncoder
 
     raw = pd.read_csv(panel)
     encoder = HistoryEncoder(

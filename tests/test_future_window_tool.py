@@ -9,8 +9,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import filter_rows, fit_future_covariate_window, inspect_data
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import filter_rows, fit_future_covariate_window, inspect_data
 from tabular_agent.taskspec import TaskSpec
 
 KEEP_OPEN = """
@@ -88,9 +88,10 @@ def test_the_holdout_scores_training_only_fits_with_validation_as_the_known_past
     """
     import os
 
-    from tabular_agent.harness import journal, tools
-    from tabular_agent.harness.tools import finalize_run, train_tabular_model
-    from tabular_agent.pipeline import load_bundle
+    from tabular_agent.search import finalize as finalize_mod
+    from tabular_agent.search import journal
+    from tabular_agent.search.finalize import finalize_run
+    from tabular_agent.features import load_bundle
 
     rng = np.random.default_rng(1)
     days = pd.date_range("2020-01-01", periods=300)
@@ -107,9 +108,8 @@ def test_the_holdout_scores_training_only_fits_with_validation_as_the_known_past
                    holdout_fraction=0.15)
     inspect_data(s)
     windowed = fit_future_covariate_window(s, "open", WINDOWS, by=["shop"])
-    train_tabular_model(s, table=windowed["table"], model_type="lgbm")
     # Selection is not under test; pin the windowed table as the one that ships.
-    monkeypatch.setattr(tools, "_best_table_path", lambda session, j: windowed["table"])
+    monkeypatch.setattr(finalize_mod, "_best_table_path", lambda session, j: windowed["table"])
     result = finalize_run(s)
     record = journal.load(s.run_dir)["holdout"]
     assert record["scores"] and all(e.get("holdout_score") is not None

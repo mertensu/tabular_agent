@@ -1,4 +1,4 @@
-"""Safe, serializable descriptions of the feature pipeline a bundle ships."""
+"""Safe, serializable descriptions of the learned feature pipeline."""
 
 from __future__ import annotations
 
@@ -6,15 +6,25 @@ import json
 
 import pandas as pd
 
-from .encoders import ENCODER_CLASSES
+from ..features import ENCODER_CLASSES
+
+
+def _flatten_sources(cols) -> list[str]:
+    out: list[str] = []
+    for item in cols:
+        if isinstance(item, (list, tuple)):
+            out.extend(str(c) for c in item)
+        else:
+            out.append(str(item))
+    return list(dict.fromkeys(out))
 
 
 def _encoder_description(stored: dict) -> tuple[list[str], str, str]:
     kind = stored["kind"]
     if kind == "target":
-        sources = list(stored["columns"])
+        sources = _flatten_sources(stored["columns"])
         recipe = {
-            "columns": sources,
+            "columns": list(stored["columns"]),
             "stats": stored.get("stats", ["mean"]),
             "smoothing": stored["smoothing"],
         }
@@ -24,12 +34,12 @@ def _encoder_description(stored: dict) -> tuple[list[str], str, str]:
             json.dumps(recipe, sort_keys=True),
         )
     if kind == "frequency":
-        sources = list(stored["columns"])
+        sources = _flatten_sources(stored["columns"])
         unit = "share" if stored["normalize"] else "count"
         return (
             sources,
             f"Training-set category {unit}; unseen values become zero.",
-            f"{unit} by {sources}",
+            f"{unit} by {list(stored['columns'])}",
         )
     if kind == "ordinal":
         sources = list(stored["categories"])
@@ -43,13 +53,16 @@ def _encoder_description(stored: dict) -> tuple[list[str], str, str]:
         sources = list(stored["columns"])
         return (
             sources,
-            "The column as a category with its training-set levels; unseen values "
-            "become missing.",
+            "Column as a category with training-set levels; unseen values become missing.",
             f"categorical {sources}",
         )
     if kind == "group_stats":
         sources = [*stored["by"], stored["value"]]
-        recipe = {key: stored[key] for key in ("by", "value", "stat")}
+        recipe = {
+            key: stored[key]
+            for key in ("by", "value", "stat", "stats")
+            if key in stored
+        }
         return (
             sources,
             "Out-of-fold group statistic fitted on training rows and looked up on new rows.",
@@ -59,28 +72,49 @@ def _encoder_description(stored: dict) -> tuple[list[str], str, str]:
         sources = list(dict.fromkeys([*stored["by"], stored["value"], stored["order"]]))
         recipe = {
             key: stored.get(key)
-            for key in ("by", "value", "order", "offsets", "windows", "latest", "keep")
+            for key in ("by", "value", "order", "windows", "keep")
         }
         return (
             sources,
-            "Past-only group history with stored state and explicit offsets/windows.",
+            "Past-only trailing group history with stored state and explicit windows.",
             json.dumps(recipe, sort_keys=True),
         )
     if kind == "stream_aggregate":
         sources = list(dict.fromkeys([
-            *stored["by"], stored["value"], stored["event_time"],
-            stored["observed_at"], stored["order"],
+            *stored["by"],
+            stored["value"],
+            stored["event_time"],
+            stored["observed_at"],
+            stored["order"],
         ]))
         recipe = {
             key: stored.get(key)
             for key in (
-                "stream", "by", "value", "event_time", "observed_at", "order",
-                "leads", "stats", "event_grain", "grain", "origin",
+                "stream",
+                "by",
+                "value",
+                "event_time",
+                "observed_at",
+                "order",
+                "leads",
+                "stats",
+                "event_grain",
             )
         }
         return (
             sources,
             "Observation-time-guarded aggregate from a named event stream.",
+            json.dumps(recipe, sort_keys=True),
+        )
+    if kind == "future_window":
+        sources = list(dict.fromkeys([*(stored.get("by") or []), stored["value"], stored["order"]]))
+        recipe = {
+            key: stored.get(key)
+            for key in ("by", "value", "order", "block_length", "aggregates")
+        }
+        return (
+            sources,
+            "Serving-legal window aggregate over a declared future-known covariate.",
             json.dumps(recipe, sort_keys=True),
         )
     return [], f"Learned {kind!r} encoder output.", json.dumps({"kind": kind})
@@ -110,17 +144,17 @@ def describe_feature_rows(
         if step["type"] != "encode":
             continue
         stored = step["encoder"]
-        if stored["kind"] == "frequency":
-            outputs = [f"{column}_freq" for column in stored["columns"]]
-        elif stored["kind"] == "ordinal":
-            outputs = [f"{column}_ord" for column in stored["categories"]]
-        else:
-            encoder = ENCODER_CLASSES[stored["kind"]].from_dict(stored)
-            outputs = getattr(encoder, "output_columns", None)
-            if outputs is None:
+        encoder = ENCODER_CLASSES[stored["kind"]].from_dict(stored)
+        outputs = getattr(encoder, "output_columns", None)
+        if outputs is None:
+            if stored["kind"] == "frequency":
+                outputs = [f"{column}_freq" for column in stored["columns"]]
+            elif stored["kind"] == "ordinal":
+                outputs = [f"{column}_ord" for column in stored["categories"]]
+            else:
                 outputs = [encoder.output_column]
-            elif callable(outputs):
-                outputs = outputs()
+        elif callable(outputs):
+            outputs = outputs()
         source_columns, description, definition = _encoder_description(stored)
         for output in outputs:
             provenance[str(output)] = {
@@ -140,7 +174,7 @@ def describe_feature_rows(
                 "kind": "input",
                 "source_columns": [feature],
                 "pipeline_step": 0,
-                "description": "Numeric input column used directly by the models.",
+                "description": "Numeric input column used directly by the model.",
                 "definition": feature,
             }
         elif info is None and transform_steps:
@@ -148,10 +182,7 @@ def describe_feature_rows(
                 "kind": "row_transform",
                 "source_columns": [],
                 "pipeline_step": None,
-                "description": (
-                    "Derived by stored row-local transform code; this legacy bundle "
-                    "did not record which transform introduced it."
-                ),
+                "description": "Derived by stored row-local transform code.",
                 "definition": "\n\n".join(step["code"] for _, step in transform_steps),
             }
         elif info is None:
@@ -175,7 +206,11 @@ def describe_features_frame(
     return pd.DataFrame(
         describe_feature_rows(pipeline, feature_names, input_columns=input_columns),
         columns=[
-            "feature", "kind", "source_columns", "pipeline_step",
-            "description", "definition",
+            "feature",
+            "kind",
+            "source_columns",
+            "pipeline_step",
+            "description",
+            "definition",
         ],
     )

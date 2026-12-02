@@ -20,9 +20,9 @@ import pytest
 
 pytest.importorskip("pydantic_ai")
 
-from tabular_agent.harness import journal  # noqa: E402
-from tabular_agent.harness.agent import Deps, TOOL_RETRIES, _retryable, build_agent  # noqa: E402
-from tabular_agent.harness.session import RunSession  # noqa: E402
+from tabular_agent.search import journal  # noqa: E402
+from tabular_agent.search.agent import Deps, TOOL_RETRIES, _retryable, build_agent  # noqa: E402
+from tabular_agent.search.session import RunSession  # noqa: E402
 from tabular_agent.taskspec import TaskSpec  # noqa: E402
 
 
@@ -71,7 +71,6 @@ def _session(tmp_path):
     df.to_csv(path, index=False)
     return RunSession(
         str(tmp_path / "run"), str(path), TaskSpec(target="y", n_splits=3),
-        profile="minimal",
     )
 
 
@@ -116,6 +115,10 @@ def _looping_model(tool_name, bad_code):
         retried = {p.tool_name for p in last.parts if isinstance(p, RetryPromptPart)}
 
         if "finalize_run" in returns:
+            ret = next(p for p in last.parts if isinstance(p, ToolReturnPart) and p.tool_name == "finalize_run")
+            if isinstance(ret.content, dict) and ret.content.get("finalized") is False:
+                # First call returns the run inventory; call a second time to finalize.
+                return ModelResponse(parts=[ToolCallPart("finalize_run", {})])
             return ModelResponse(parts=[TextPart("done")])
         if tool_name in returns:
             # Only reachable once the ceiling lands softly with a real result.
@@ -137,7 +140,7 @@ def test_a_looping_model_finalizes_itself_instead_of_crashing(tmp_path, tool_nam
 
     session = _session(tmp_path)
     fn, stats = _looping_model(tool_name, _LOOPING_CASES[tool_name])
-    agent = build_agent(FunctionModel(fn), profile="minimal")
+    agent = build_agent(FunctionModel(fn))
 
     # No UnexpectedModelBehavior: the run completes and the agent's own
     # finalize_run is what ends it — whichever tool it got stuck on.

@@ -15,13 +15,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal, tools
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import (
-    _load_lineage,
-    _run_streams,
+from tabular_agent.search import finalize as finalize_mod
+from tabular_agent.search import journal
+from tabular_agent.search.finalize import finalize_run
+from tabular_agent.search.ruler import load_lineage as _load_lineage
+from tabular_agent.search.ruler import run_streams as _run_streams
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import (
     filter_rows,
-    finalize_run,
     fit_encoding,
     fit_future_covariate_window,
     fit_group_stats,
@@ -32,8 +33,8 @@ from tabular_agent.harness.tools import (
 )
 from tabular_agent.io import load_table, save_parquet
 from tabular_agent.metrics import compute_metric
-from tabular_agent.pipeline import load_bundle, predict_bundle
-from tabular_agent.refit import RefitError, refit_lineage
+from tabular_agent.features import load_bundle, predict_bundle
+from tabular_agent.features import RefitError, refit_lineage
 from tabular_agent.taskspec import TaskSpec
 
 TRANSFORM = """
@@ -134,7 +135,7 @@ def test_refit_on_work_and_validation_moves_the_fitted_state(iid_session):
 
 
 def test_a_step_that_stored_lags_is_refused(iid_session):
-    from tabular_agent.pipeline import Pipeline
+    from tabular_agent.features import Pipeline
 
     lineage = Pipeline.from_dict({"task_type": "regression", "steps": [{
         "type": "encode",
@@ -233,7 +234,7 @@ def test_finalize_ships_the_refit_and_scores_it_once_beside_the_work_fit(
     out = fit_history(s, ["store"], "sales", windows=[[60, "mean"]], table=out["table"])
     # Selection is not under test: this validation period is too short for the
     # paired interval 0090 requires, so pin the table that ships.
-    monkeypatch.setattr(tools, "_best_table_path", lambda session, j: out["table"])
+    monkeypatch.setattr(finalize_mod, "_best_table_path", lambda session, j: out["table"])
     result = finalize_run(s)
 
     n_work = len(load_table(s.data_path))
@@ -273,7 +274,7 @@ def test_finalize_ships_the_refit_and_scores_it_once_beside_the_work_fit(
         work_fit["holdout_score"] - refit["holdout_score"], abs=1e-5)
 
     report = open(os.path.join(s.run_dir, result["report_path"])).read()
-    assert "refitted on training + validation rows" in report
+    assert "Shipped refit (train + val" in report
     # The refit table is not reachable by an agent tool: it holds validation rows.
     with pytest.raises(ValueError):
         s.resolve_table(bundle["training_table"])
@@ -283,7 +284,7 @@ def test_a_failed_refit_ships_the_work_fit_and_says_why(tmp_path, iid_session, m
     def broken(*args, **kwargs):
         raise RefitError("deliberately broken")
 
-    monkeypatch.setattr(tools, "refit_lineage", broken)
+    monkeypatch.setattr(finalize_mod, "refit_lineage", broken)
     fit_encoding(iid_session, ["city"], "frequency")
     result = finalize_run(iid_session)
 

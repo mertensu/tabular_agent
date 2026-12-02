@@ -1,43 +1,41 @@
+"""Unified early-stopped LightGBM search & final ruler tests."""
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.probe import (
-    PROBE_MODEL_TYPE,
-    PROBE_PARAMS,
-    PROBE_SEED,
-    default_target_transform,
-    describe_probe,
-    fit_probe,
-    probe_predict,
+from tabular_agent.search.ruler import (
+    FINAL_FIT_MAX_ROUNDS,
+    RULER_MODEL_TYPE,
+    RULER_SEED,
+    SEARCH_RULER_MAX_ROUNDS,
+    fit_final_ruler,
+    fit_search_ruler,
+    ruler_predict,
+    summarize_new_column_gains,
 )
+from tabular_agent.target import default_target_transform
 
 
-def _regression_data(n=200, seed=0):
+def _regression_data(n=400, seed=0):
     rng = np.random.default_rng(seed)
     x = rng.normal(size=(n, 3))
     y = np.abs(2.0 * x[:, 0] - x[:, 1]) + 1.0
     return pd.DataFrame(x, columns=["a", "b", "c"]), pd.Series(y)
 
 
-def _binary_data(n=200, seed=0):
+def _binary_data(n=400, seed=0):
     rng = np.random.default_rng(seed)
     x = rng.normal(size=(n, 3))
-    y = pd.Series((x[:, 0] + 0.3 * rng.normal(size=n) > 0).astype(int))
+    y = pd.Series((x[:, 0] + 0.4 * rng.normal(size=n) > 0).astype(int))
     return pd.DataFrame(x, columns=["a", "b", "c"]), y
-
-
-# --------------------------------------------------------------- target scale
 
 
 @pytest.mark.parametrize(
     "metric,expected",
     [("rmsle", "log1p"), ("rmspe", "log1p"), ("rmse", "none"), ("mae", "none")],
 )
-def test_regression_target_scale_follows_the_metric(metric, expected):
-    """0035: the scale is derived, not searched. rmsle/rmspe measure relative
-    error, and squared loss on a log scale is that metric (exactly, then
-    approximately); nothing derives a scale for rmse or mae."""
+def test_regression_target_scale_follows_metric(metric, expected):
     assert default_target_transform(metric, "regression") == expected
 
 
@@ -52,66 +50,62 @@ def test_unknown_metric_is_refused():
         default_target_transform("f1", "regression")
 
 
-# ---------------------------------------------------------------- the ruler
+def test_search_ruler_is_deterministic_and_stops_early():
+    X, y = _regression_data(600)
+    fit_a = fit_search_ruler(X, y, "regression", "rmse")
+    fit_b = fit_search_ruler(X, y, "regression", "rmse")
+    assert fit_a.spec["model_type"] == RULER_MODEL_TYPE
+    assert fit_a.spec["seed"] == RULER_SEED
+    assert 1 <= fit_a.rounds < SEARCH_RULER_MAX_ROUNDS
+    assert fit_a.rounds == fit_b.rounds
+    np.testing.assert_allclose(
+        ruler_predict(fit_a, X, "regression"),
+        ruler_predict(fit_b, X, "regression"),
+    )
 
 
-def test_the_ruler_is_a_constant_not_the_run_seed():
-    """The probe must not vary between runs, or cross-run comparison measures
-    the seed as much as the change being studied."""
-    assert describe_probe() == {
-        "model_type": PROBE_MODEL_TYPE,
-        "params": dict(PROBE_PARAMS),
-        "seed": PROBE_SEED,
-    }
+def test_search_ruler_extracts_free_feature_gains():
+    X, y = _regression_data(500)
+    fit = fit_search_ruler(X, y, "regression", "rmse")
+    assert set(fit.feature_gains) == {"a", "b", "c"}
+    assert fit.feature_gains["a"] > fit.feature_gains["c"]
+    summary = summarize_new_column_gains(fit.feature_gains, ["a", "c"])
+    assert summary["total_gain_share"] > 0.5
+    assert "a" in summary["top_new_columns"]
 
 
-def test_same_table_twice_gives_the_same_predictions():
-    X, y = _regression_data()
-    a = probe_predict(fit_probe(X, y, "regression", "rmse"), X, "regression")
-    b = probe_predict(fit_probe(X, y, "regression", "rmse"), X, "regression")
-    np.testing.assert_allclose(a, b)
+def test_predictions_come_back_on_original_scale():
+    X, y = _regression_data(400)
+    fit = fit_search_ruler(X, y, "regression", "rmsle")
+    assert fit.target_transform == "log1p"
+    preds = ruler_predict(fit, X, "regression")
+    assert preds.min() > 0.5
+    assert abs(np.median(preds) - np.median(y)) < 1.0
 
 
-def test_fit_records_the_ruler_it_used():
-    X, y = _regression_data()
-    fit = fit_probe(X, y, "regression", "rmse")
-    assert fit.spec["model_type"] == PROBE_MODEL_TYPE
-    assert fit.spec["seed"] == PROBE_SEED
-    assert fit.feature_names == ["a", "b", "c"]
-    assert fit.fit_seconds >= 0.0
+def test_binary_and_string_multiclass_search_and_final_rulers():
+    Xb, yb = _binary_data(300)
+    fit_b = fit_search_ruler(Xb, yb, "binary", "auc")
+    pb = ruler_predict(fit_b, Xb, "binary")
+    assert pb.shape == (300,) and pb.min() >= 0.0 and pb.max() <= 1.0
+
+    rng = np.random.default_rng(1)
+    Xm = pd.DataFrame({"x0": rng.normal(size=300), "x1": rng.normal(size=300)})
+    noisy = Xm["x0"] + 0.4 * rng.normal(size=300)
+    ym = pd.Series(np.where(noisy < -0.5, "cat_a", np.where(noisy > 0.5, "cat_c", "cat_b")))
+    fit_ms = fit_search_ruler(Xm, ym, "multiclass", "logloss")
+    pm = ruler_predict(fit_ms, Xm, "multiclass")
+    assert pm.shape == (300, 3)
+    np.testing.assert_allclose(pm.sum(axis=1), 1.0, atol=1e-6)
+
+    fit_mf = fit_final_ruler(Xm, ym, "multiclass", "logloss")
+    assert 1 <= fit_mf.rounds < FINAL_FIT_MAX_ROUNDS
+    pmf = ruler_predict(fit_mf, Xm, "multiclass")
+    assert pmf.shape == (300, 3)
 
 
-def test_metric_chooses_the_scale_and_the_caller_can_override():
-    X, y = _regression_data()
-    assert fit_probe(X, y, "regression", "rmsle").target_transform == "log1p"
-    assert fit_probe(X, y, "regression", "rmse").target_transform == "none"
-    forced = fit_probe(X, y, "regression", "rmsle", target_transform="none")
-    assert forced.target_transform == "none"
-
-
-def test_predictions_come_back_on_the_original_scale():
-    """The model is fitted on log1p(y); nothing outside this module should have
-    to know that, exactly as train_cv guarantees for an experiment."""
-    X, y = _regression_data()
-    logged = probe_predict(fit_probe(X, y, "regression", "rmsle"), X, "regression")
-    assert logged.min() > 0.5  # y lives in [1, ~8); log-scale output would not
-    assert abs(np.median(logged) - np.median(y)) < 1.0
-
-
-def test_binary_probe_returns_positive_class_probabilities():
-    X, y = _binary_data()
-    fit = fit_probe(X, y, "binary", "auc")
-    assert fit.target_transform == "none"
-    np.testing.assert_array_equal(fit.classes, np.array([0, 1]))
-    p = probe_predict(fit, X, "binary")
-    assert p.shape == (len(X),)
-    assert p.min() >= 0.0 and p.max() <= 1.0
-
-
-def test_a_target_outside_the_transform_domain_is_refused():
-    """log1p of a negative target is not defined; the probe must fail loudly
-    rather than fit on NaN."""
-    X, y = _regression_data()
+def test_target_outside_transform_domain_is_refused():
+    X, y = _regression_data(200)
     y = y - y.max() - 2.0
     with pytest.raises(ValueError):
-        fit_probe(X, y, "regression", "rmsle")
+        fit_search_ruler(X, y, "regression", "rmsle")

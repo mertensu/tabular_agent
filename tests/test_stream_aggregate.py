@@ -23,7 +23,7 @@ import pandas as pd
 import pytest
 
 from tabular_agent.cv import make_folds
-from tabular_agent.encoders import (
+from tabular_agent.features import (
     ENCODER_CLASSES,
     StreamAggregateEncoder,
     fit_stream_aggregate,
@@ -512,7 +512,7 @@ def test_by_must_name_something():
 
 
 def test_a_text_stream_value_is_refused_rather_than_read_as_missing():
-    from tabular_agent.encoders import StreamAggregateEncoder
+    from tabular_agent.features import StreamAggregateEncoder
 
     days = pd.date_range("2017-01-01", periods=30)
     table = pd.DataFrame({"store": "a", "date": days})

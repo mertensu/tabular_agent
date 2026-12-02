@@ -22,24 +22,20 @@ plan.reject_joins()
 
 run = agent.run(plan)
 print(run.report())
-predictions = run.bundle.predict("/path/to/serving.csv")
 
-# Inspect exactly what the agent learned.
-print(run.bundle.describe_features().to_string(index=False))
+# 1. Inspect and reuse the learned feature pipeline with any downstream model.
+print(run.features.describe().to_string(index=False))
 
-# Train your own estimator on the exact OOF-safe feature table.
-training = run.training_features()
-X_train = training[run.bundle.feature_names]
+training = run.features.training_table()
+X_train = training[run.features.feature_names]
 y_train = training[plan.target]
 
-# Build the matching feature matrix for genuinely new rows.
-X_serving = run.bundle.feature_table("/path/to/serving.csv")
-serving_with_features = run.bundle.feature_table("/path/to/serving.csv", include_input=True)
+X_serving = run.features.transform("/path/to/serving.csv")
+serving_with_features = run.features.transform("/path/to/serving.csv", include_input=True)
 
-# Why *this* number for *this* row: per-feature attribution of the shipped blend.
-# `base_value + contributions.sum(axis=1)` reconstructs the model output on
-# `explanation.space` — the prediction itself for a plain regression, and one
-# link away (`log1p(target)`, `log-odds`) otherwise.
-explanation = run.bundle.explain("/path/to/serving.csv")
-print(explanation.space, explanation.base_value)
-print(explanation.for_row(0))  # first row's pushes, largest magnitude first
+# Export a standalone, model-free feature pipeline.
+run.features.save("/tmp/my_features")
+pipe = ta.FeaturePipeline.load("/tmp/my_features")
+
+# 2. Or predict directly with the shipped early-stopped LightGBM bundle.
+predictions = run.bundle.predict("/path/to/serving.csv")

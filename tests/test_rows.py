@@ -3,8 +3,8 @@
 import pandas as pd
 import pytest
 
-from tabular_agent.pipeline import Pipeline
-from tabular_agent.rows import SandboxError, select_rows
+from tabular_agent.features import Pipeline
+from tabular_agent.features import SandboxError, select_rows
 
 
 @pytest.fixture

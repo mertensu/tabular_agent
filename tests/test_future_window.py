@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.encoders import (
+from tabular_agent.features import (
     FutureWindowEncoder,
     fit_future_covariate_window,
 )

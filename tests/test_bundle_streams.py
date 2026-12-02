@@ -19,14 +19,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import (
+from tabular_agent.search import journal
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import (
     finalize_run,
     fit_stream_aggregate,
     inspect_data,
 )
-from tabular_agent.pipeline import load_bundle, predict_bundle
+from tabular_agent.features import load_bundle, predict_bundle
 from tabular_agent.taskspec import TaskSpec
 
 
@@ -176,7 +176,7 @@ def test_a_stale_stream_answers_nothing_and_does_not_pretend_otherwise(shipped):
 
 def test_a_bundle_with_no_stream_needs_no_argument(tmp_path, table_path):
     """Every bundle written before this existed keeps predicting exactly as it did."""
-    from tabular_agent.harness.tools import fit_encoding
+    from tabular_agent.search.tools import fit_encoding
 
     session = RunSession(
         str(tmp_path / "plain"), table_path, TaskSpec(target="visitors"),

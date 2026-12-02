@@ -10,7 +10,7 @@ from tabular_agent.compare import (
     compare_predictions,
     paired_difference,
 )
-from tabular_agent.harness.tools import _gain as _harness_gain
+from tabular_agent.search.ruler import gain as _harness_gain
 
 
 def _two_predictors(n=400, seed=0, gap=0.5):

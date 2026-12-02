@@ -12,19 +12,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal
-from tabular_agent.harness.tools import (
-    _load_lineage,
+from tabular_agent.search import journal
+from tabular_agent.search.finalize import finalize_run
+from tabular_agent.search.ruler import load_lineage as _load_lineage
+from tabular_agent.search.tools import (
     filter_rows,
-    finalize_run,
     fit_group_stats,
     inspect_data,
-    train_tabular_model,
     transform_features,
 )
-from tabular_agent.harness.session import RunSession
+from tabular_agent.search.session import RunSession
 from tabular_agent.io import load_table
-from tabular_agent.pipeline import load_bundle, predict_bundle
+from tabular_agent.features import load_bundle, predict_bundle
 from tabular_agent.taskspec import TaskSpec
 
 KEEP_OPEN = "def keep_rows(df):\n    return df['is_open'] == 1\n"
@@ -110,24 +109,20 @@ def test_the_validation_score_still_covers_every_held_back_row(plain_session):
     over the validation half, has to come back with every row it started with.
     """
     inspect_data(plain_session)
-    filtered = filter_rows(plain_session, KEEP_OPEN)["table"]
-    path = plain_session.resolve_table(filtered)
+    filtered = filter_rows(plain_session, KEEP_OPEN)
+    path = plain_session.resolve_table(filtered["table"])
 
     val = load_table(plain_session.val_path)
     replayed = _load_lineage(path, "regression").transform(val.drop(columns=["sales"]))
 
     assert len(replayed) == len(val)
-
-    exp = train_tabular_model(plain_session, table=filtered, model_type="lgbm")
-    assert exp["trained"] is True
-    assert exp["val_score"] is not None
+    assert filtered["probe_score"] is not None
 
 
 def test_a_bundle_from_a_filtered_table_predicts_every_row(plain_session):
     """Serving: a model that declines to answer for some rows is not a model."""
     inspect_data(plain_session)
-    filtered = filter_rows(plain_session, KEEP_OPEN)["table"]
-    train_tabular_model(plain_session, table=filtered, model_type="lgbm")
+    filter_rows(plain_session, KEEP_OPEN)
     out = finalize_run(plain_session)
 
     bundle = load_bundle(os.path.join(plain_session.run_dir, out["bundle_dir"]))
@@ -175,14 +170,11 @@ def test_a_filter_can_be_stacked_under_later_feature_work(session):
         "    return df.drop(columns=['traffic'], errors='ignore')\n",
         table=stats["table"],
     )
-    exp = train_tabular_model(session, table=dropped["table"], model_type="lgbm")
-
-    assert exp["trained"] is True
-    assert exp["val_score"] is not None
-    # The group statistic is credited to the table that produced it, not folded
-    # into the filter's (empty) contribution or the raw table's columns.
-    credited = {t["table"]: t["n_columns"] for t in exp["columns_by_table"]}
-    assert credited[stats["table"]] == 1
+    assert dropped["probe_score"] is not None
+    assert not dropped.get("unservable")
+    trained_on = load_table(session.resolve_table(dropped["table"]))
+    assert "store_traffic_mean" in trained_on.columns
+    assert "traffic" not in trained_on.columns
 
 
 # -------------------------------------------------------------- group stats
@@ -198,11 +190,10 @@ def test_group_stats_makes_an_unavailable_column_usable_as_history(session):
     inspect_data(session)
     stats = fit_group_stats(session, by=["store"], value="traffic", stat="mean")
 
-    # Training on the table as it stands is still refused: `traffic` itself is
-    # in the feature matrix.
-    refused = train_tabular_model(session, table=stats["table"], model_type="lgbm")
-    assert refused["trained"] is False
-    assert refused["unservable"] is True
+    # Scoring the table as it stands is refused: `traffic` itself is still in
+    # the feature matrix.
+    assert stats["probe_score"] is None
+    assert stats["unservable"] is True
 
     dropped = transform_features(
         session,
@@ -210,9 +201,8 @@ def test_group_stats_makes_an_unavailable_column_usable_as_history(session):
         "    return df.drop(columns=['traffic'], errors='ignore')\n",
         table=stats["table"],
     )
-    exp = train_tabular_model(session, table=dropped["table"], model_type="lgbm")
-
-    assert exp["trained"] is True
+    assert dropped["probe_score"] is not None
+    assert not dropped.get("unservable")
     trained_on = load_table(session.resolve_table(dropped["table"]))
     assert "store_traffic_mean" in trained_on.columns
     assert "traffic" not in trained_on.columns
@@ -237,7 +227,6 @@ def test_the_stored_statistics_replay_on_rows_that_never_had_the_value(session):
         "    return df.drop(columns=['traffic'], errors='ignore')\n",
         table=stats["table"],
     )
-    train_tabular_model(session, table=dropped["table"], model_type="lgbm")
     # This test is about replaying the terminal lineage, not whether the
     # synthetic group statistic earns selection. State that precondition under
     # the 0090 terminal contract.
@@ -289,8 +278,6 @@ def test_the_out_of_fold_values_differ_from_the_fitted_ones(session):
     stats = fit_group_stats(session, by=["store"], value="traffic", stat="mean")
 
     table = load_table(session.resolve_table(stats["table"]))
-    from tabular_agent.harness.tools import _load_lineage
-
     replayed = _load_lineage(session.resolve_table(stats["table"]), "regression").transform(
         table.drop(columns=["sales", "store_traffic_mean"])
     )

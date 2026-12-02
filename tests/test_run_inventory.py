@@ -4,13 +4,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.stop import StopPolicy
-from tabular_agent.harness.tools import (
-    finalize_run,
+from tabular_agent.search import journal
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.stop import StopPolicy
+from tabular_agent.search.finalize import finalize_run, run_inventory
+from tabular_agent.search.tools import (
     fit_encoding,
-    run_inventory,
     transform_features,
 )
 from tabular_agent.taskspec import TaskSpec
@@ -46,8 +45,8 @@ def test_the_inventory_is_shown_once_and_finishes_nothing(session):
     inventory = run_inventory(session)
 
     assert inventory["finalized"] is False
-    assert inventory["best_by_probe"]["table"] == "t1"
-    assert inventory["best_by_probe"]["steps"] == ["t1: encoding"]
+    assert inventory["would_ship"]["table"] == "t1"
+    assert inventory["would_ship"]["steps"] == ["t1: encoding"]
     assert inventory["tables_by_kind"]["encoding"] == {"built": 1, "passed": 1}
     assert inventory["tables_by_kind"]["transform"]["passed"] == 0
     assert "fit_history" in inventory["tools_never_called"]

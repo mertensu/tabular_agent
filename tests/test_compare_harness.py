@@ -13,12 +13,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import (
-    _load_probe_preds,
-    _probe_preds_path,
-    explore_journal,
+from tabular_agent.search import journal
+from tabular_agent.search.diagnostics import explore_journal
+from tabular_agent.search.ruler import _load_preds as _load_probe_preds
+from tabular_agent.search.ruler import _preds_path as _probe_preds_path
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import (
     inspect_data,
     transform_features,
 )

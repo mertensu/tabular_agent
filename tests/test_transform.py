@@ -2,8 +2,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.transform import transform_features, SandboxError
-from tabular_agent.pipeline import Pipeline
+from tabular_agent.features import transform_features, SandboxError
+from tabular_agent.features import Pipeline
 
 
 def test_adds_columns_and_preserves_rows():

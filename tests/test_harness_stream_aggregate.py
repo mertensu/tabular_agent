@@ -18,10 +18,10 @@ import pandas as pd
 import pytest
 
 from tabular_agent.cv import make_folds
-from tabular_agent.harness import journal
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import fit_stream_aggregate, inspect_data
-from tabular_agent.pipeline import Pipeline
+from tabular_agent.search import journal
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import fit_stream_aggregate, inspect_data
+from tabular_agent.features import Pipeline
 from tabular_agent.taskspec import TaskSpec
 
 
@@ -325,10 +325,10 @@ def test_a_healthy_lead_carries_no_warning(session):
 
 def test_held_out_rows_read_the_stream_as_it_stood_when_their_forecast_was_issued(session):
     """Validation is scored as serving is: no record from after the issue time (0096)."""
-    from tabular_agent.harness.tools import _streams_as_issued
+    from tabular_agent.search.ruler import streams_as_issued
 
     val = pd.read_parquet(session.val_path)
-    cut = _streams_as_issued(session, val)["bookings"]
+    cut = streams_as_issued(session, val)["bookings"]
     issued = pd.to_datetime(val["visit_date"]).min() - pd.Timedelta(days=7)
 
     assert pd.to_datetime(cut["booked_at"]).max() <= issued

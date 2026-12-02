@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from tabular_agent.cv import make_folds
-from tabular_agent.encoders import (
+from tabular_agent.features import (
     FrequencyEncoder,
     OrdinalEncoder,
     ENCODER_CLASSES,

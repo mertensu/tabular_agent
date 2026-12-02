@@ -19,10 +19,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.harness import journal
-from tabular_agent.harness.brief import render_brief
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import fit_encoding, inspect_data
+from tabular_agent.search import journal
+from tabular_agent.search.brief import render_brief
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import fit_encoding, inspect_data
 from tabular_agent.inspect import profile_stream
 from tabular_agent.taskspec import TaskSpec
 
@@ -98,7 +98,7 @@ def test_both_times_have_to_be_named(tmp_path, table_path, stream_path):
 
 
 def test_the_two_times_may_not_be_one_column(tmp_path, table_path, stream_path):
-    with pytest.raises(ValueError, match="not a stream in this sense"):
+    with pytest.raises(ValueError, match="both its event time and its observation time"):
         make_session(tmp_path, table_path, streams={
             "bookings": {
                 "path": stream_path, "event_time": "visit_date",
@@ -223,7 +223,7 @@ def test_the_brief_names_the_second_inputs(declared):
     fit_encoding(declared, columns=["store"], method="frequency")
     brief = render_brief(declared)
 
-    assert "Second inputs declared: bookings" in brief
+    assert "Streams declared: bookings" in brief
     assert "fit_stream_aggregate" in brief
 
 
@@ -232,7 +232,7 @@ def test_a_run_without_streams_gets_no_such_line(tmp_path, table_path):
     inspect_data(session)
     fit_encoding(session, columns=["store"], method="frequency")
 
-    assert "Second inputs" not in render_brief(session)
+    assert "Streams declared" not in render_brief(session)
 
 
 # --- the profile itself ------------------------------------------------------

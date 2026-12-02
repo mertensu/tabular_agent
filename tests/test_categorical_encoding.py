@@ -7,12 +7,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tabular_agent.encoders import CategoricalEncoder, fit_encoding
-from tabular_agent.harness import journal
-from tabular_agent.harness.session import RunSession
-from tabular_agent.harness.tools import (
-    _feature_frame, finalize_run, fit_encoding as fit_encoding_tool, inspect_data,
-)
+from tabular_agent.features import CategoricalEncoder, fit_encoding
+from tabular_agent.search import journal
+from tabular_agent.search.finalize import finalize_run
+from tabular_agent.search.ruler import feature_frame as _feature_frame
+from tabular_agent.search.session import RunSession
+from tabular_agent.search.tools import fit_encoding as fit_encoding_tool, inspect_data
 from tabular_agent.models import _make_model, predict_model
 from tabular_agent.taskspec import TaskSpec
 
@@ -51,25 +51,17 @@ def test_a_numeric_code_can_be_declared_categorical():
     assert out["code_cat"].isna().tolist() == [False, False, False, True]
 
 
-@pytest.mark.parametrize("model_type", ["lgbm", "xgb", "catboost", "elasticnet"])
-def test_every_family_takes_the_category_and_answers_a_single_row_alike(model_type):
-    """One rule for every family: a category column is fitted on, as a category."""
-    from tabular_agent.explain import _member_contributions
-
+def test_lgbm_takes_the_category_and_answers_a_single_row_alike():
     df = _frame()
     feats, _ = fit_encoding(df, ["shop"], "categorical")
     X = pd.concat([feats, df[["x"]]], axis=1)
-    model = _make_model(model_type, "regression", None, 0)
+    model = _make_model("lgbm", "regression", None, 0)
     model.fit(X, df["y"])
 
     preds = predict_model(model, X, "regression")
     assert np.corrcoef(preds, df["y"])[0, 1] > 0.9
     single = predict_model(model, X.iloc[[3]], "regression")
     assert single[0] == pytest.approx(preds[3], rel=1e-6)
-
-    contribs, base = _member_contributions(model, X, "regression")
-    assert contribs.shape == X.shape
-    assert np.allclose(contribs.sum(axis=1) + base, preds, atol=1e-3)
 
 
 def test_the_feature_frame_keeps_categories_and_drops_strings():
@@ -90,7 +82,7 @@ def session(tmp_path):
 
 def test_a_categorical_table_ships_and_serves_any_batch(session):
     """The test 0074 named: a batch of a few levels, and a level never seen."""
-    from tabular_agent.pipeline import load_bundle, predict_bundle
+    from tabular_agent.features import load_bundle, predict_bundle
 
     inspect_data(session)
     out = fit_encoding_tool(session, ["shop"], method="categorical")

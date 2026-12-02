@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 
 from tabular_agent.cv import make_folds
-from tabular_agent.encoders import (
+from tabular_agent.features import (
     ENCODER_CLASSES,
     GroupStatsEncoder,
     TargetEncoder,
