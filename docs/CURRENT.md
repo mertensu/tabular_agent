@@ -60,3 +60,14 @@ Core guarantees:
      and `prune_steps` (drop non-paying steps).
    - First-class `FeaturePipeline` (`run.features`) with standalone model-free
      `.save()` / `FeaturePipeline.load()`.
+   - Declarative `DataPlan` contract serialization (`plan.save("plan.json")` /
+     `ta.DataPlan.load("plan.json")`) so power users and external agents share
+     one auditable, code-free intake contract.
+
+## TODO / deliberately deferred
+
+- **Extended joins in `DataPlan`**: single-key static many-to-one lookup joins
+  (`JoinProposal`) already work and replay at serving. Deferred until a concrete
+  dataset needs them: composite / differently-named join keys, separate
+  train/test 1:1 satellite files, stream ID-bridge mappings, and non-temporal
+  1:n child-table aggregates (`fit_child_aggregate`).

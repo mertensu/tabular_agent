@@ -618,3 +618,60 @@ def test_default_agent_seals_an_audit_slice():
     # The default run reports one score nothing in the search could read.
     assert ta.Agent(model=object()).holdout_fraction == 0.2
     assert ta.ForecastingAgent(model=object()).holdout_fraction is None
+
+
+def test_data_plan_save_and_load_roundtrip(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _tables(data_dir)
+    plan = ta.ForecastingAgent(model=object()).inspect(data_dir)
+    plan.target = "Sales"
+    plan.serving_columns = ["Store", "Date", "Region"]
+    plan.split_on = "Date"
+    plan.forecast_horizon = 7
+    plan.forecast_length = 14
+    plan.future_known = ["Region"]
+    plan.notes = "One row per store per day."
+    plan.column_notes = {"Customers": "Not available at serving."}
+    plan.accept_joins()
+
+    saved = plan.save(tmp_path / "plan.json")
+    raw = json.loads(Path(saved).read_text())
+    assert "tables" not in raw  # compact contract only, no column profile dump
+    assert raw["joins"][0]["decision"] == "accepted"
+
+    loaded = ta.DataPlan.load(saved)
+    loaded.validate()
+    assert loaded.target == "Sales"
+    assert loaded.serving_columns == ["Store", "Date", "Region"]
+    assert loaded.split_on == "Date"
+    assert loaded.forecast_horizon == 7
+    assert loaded.forecast_length == 14
+    assert loaded.future_known == ["Region"]
+    assert loaded.notes == "One row per store per day."
+    assert loaded.column_notes == {"Customers": "Not available at serving."}
+    assert loaded.joins[0].decision == "accepted"
+
+    prepared_path, _ = loaded.materialize(tmp_path / "run")
+    assert "Region" in pd.read_parquet(prepared_path).columns
+
+
+def test_data_plan_load_refuses_unknown_keys(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _tables(data_dir)
+    plan = ta.Agent(model=object()).inspect(data_dir)
+    saved = Path(plan.save(tmp_path / "plan.json"))
+    payload = json.loads(saved.read_text())
+    payload["custom_feature_code"] = "df['x'] = 1"
+    saved.write_text(json.dumps(payload))
+
+    with pytest.raises(ValueError, match="unknown field"):
+        ta.DataPlan.load(saved)
+
+
+def test_data_plan_save_refuses_in_memory_dataframe(tmp_path):
+    frame = pd.DataFrame({"x": [1.0, 2.0], "y": [3.0, 4.0]})
+    plan = ta.Agent(model=object()).inspect(frame)
+    with pytest.raises(ValueError, match="in-memory DataFrame"):
+        plan.save(tmp_path / "plan.json")

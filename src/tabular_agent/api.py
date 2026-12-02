@@ -155,6 +155,140 @@ class DataPlan:
             join.reject()
         return self
 
+    _CONTRACT_KEYS = frozenset(
+        {
+            "schema_version",
+            "source",
+            "training_table",
+            "serving_table",
+            "target",
+            "serving_columns",
+            "identifier_columns",
+            "split_on",
+            "task_type",
+            "metric",
+            "objective",
+            "target_transform",
+            "forecast_horizon",
+            "forecast_length",
+            "future_known",
+            "streams",
+            "joins",
+            "n_splits",
+            "seed",
+            "notes",
+            "column_notes",
+        }
+    )
+
+    def to_contract(self) -> dict[str, Any]:
+        """Minimal, auditable declarative contract (no raw data or profile dumps)."""
+        if self._frame is not None or not self.source:
+            raise ValueError(
+                "DataPlan created from an in-memory DataFrame cannot be saved to JSON; "
+                "write the table to disk and inspect that path instead."
+            )
+        return {
+            "schema_version": 1,
+            "source": self.source,
+            "training_table": self.training_table,
+            "serving_table": self.serving_table,
+            "target": self.target,
+            "serving_columns": (
+                None if self.serving_columns is None else list(self.serving_columns)
+            ),
+            "identifier_columns": (
+                None if self.identifier_columns is None else list(self.identifier_columns)
+            ),
+            "split_on": self.split_on,
+            "task_type": self.task_type,
+            "metric": self.metric,
+            "objective": self.objective,
+            "target_transform": self.target_transform,
+            "forecast_horizon": self.forecast_horizon,
+            "forecast_length": self.forecast_length,
+            "future_known": list(self.future_known),
+            "streams": {name: dict(spec) for name, spec in self.streams.items()},
+            "joins": [asdict(join) for join in self.joins],
+            "n_splits": self.n_splits,
+            "seed": self.seed,
+            "notes": self.notes,
+            "column_notes": None if self.column_notes is None else dict(self.column_notes),
+        }
+
+    def save(self, path: str | os.PathLike) -> str:
+        """Write the declarative modeling contract to a JSON file."""
+        dest = Path(path).expanduser().resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with open(dest, "w", encoding="utf-8") as handle:
+            json.dump(self.to_contract(), handle, indent=2)
+            handle.write("\n")
+        return str(dest)
+
+    @classmethod
+    def load(cls, path: str | os.PathLike) -> DataPlan:
+        """Load a saved DataPlan contract JSON and re-profile its source files."""
+        src_path = Path(path).expanduser().resolve()
+        with open(src_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not isinstance(data, dict):
+            raise ValueError(f"plan file {src_path} must contain a JSON object")
+        unknown = sorted(set(data) - cls._CONTRACT_KEYS)
+        if unknown:
+            raise ValueError(
+                f"plan file {src_path} contains unknown field(s) {unknown}; "
+                "refusing to ignore unread keys"
+            )
+        source = data.get("source")
+        if not source or not Path(source).exists():
+            raise ValueError(f"plan source path does not exist: {source!r}")
+
+        plan = cls.from_profile(profile_collection(source))
+        if "training_table" in data and data["training_table"] is not None:
+            if data["training_table"] not in plan.tables:
+                raise ValueError(
+                    f"training_table {data['training_table']!r} not found in {source!r}; "
+                    f"available: {sorted(plan.tables)}"
+                )
+            plan.training_table = data["training_table"]
+        if "serving_table" in data:
+            plan.serving_table = data["serving_table"]
+        for attr in (
+            "target",
+            "serving_columns",
+            "identifier_columns",
+            "split_on",
+            "task_type",
+            "metric",
+            "objective",
+            "target_transform",
+            "forecast_horizon",
+            "forecast_length",
+            "notes",
+            "column_notes",
+        ):
+            if attr in data:
+                setattr(plan, attr, data[attr])
+        if "future_known" in data and data["future_known"] is not None:
+            plan.future_known = list(data["future_known"])
+        if "streams" in data and data["streams"] is not None:
+            plan.streams = {name: dict(spec) for name, spec in data["streams"].items()}
+        if "n_splits" in data and data["n_splits"] is not None:
+            plan.n_splits = int(data["n_splits"])
+        if "seed" in data and data["seed"] is not None:
+            plan.seed = int(data["seed"])
+        if "joins" in data and data["joins"] is not None:
+            joins = []
+            for raw in data["joins"]:
+                join = JoinProposal(**raw)
+                if join.decision not in {"proposed", "accepted", "rejected"}:
+                    raise ValueError(
+                        f"invalid join decision {join.decision!r} for {join.right_table!r}"
+                    )
+                joins.append(join)
+            plan.joins = joins
+        return plan
+
     def summary(self) -> str:
         """Readable checklist of owner decisions and what is still unconfirmed."""
 

@@ -31,6 +31,7 @@ plan.serving_columns = ["Store", "Date", "Promo"]
 plan.split_on = False                   # or "Date" + plan.forecast_horizon = 42 for forecasts
 plan.accept_identifier_proposals()
 plan.reject_joins()
+plan.save("plan.json")                  # optional: auditable contract (reload via ta.DataPlan.load)
 
 run = agent.run(plan)
 print(run.report())                     # Markdown report (also run.report("json"))
