@@ -18,7 +18,7 @@ from .future_window import (
     FutureWindowEncoder,
     fit_future_covariate_window,
 )
-from .group_stats import GROUP_STATS, GroupStatsEncoder, fit_group_stats
+from .group_stats import GROUP_RELATIVE, GROUP_STATS, GroupStatsEncoder, fit_group_stats
 from .history import MAX_KEEP, WINDOW_STATS, HistoryEncoder, _clean_windows, fit_history
 from .pipeline import (
     Pipeline,

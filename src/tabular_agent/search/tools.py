@@ -97,6 +97,62 @@ def _refuse_if_finished(session: RunSession, force: bool = False) -> dict | None
     }
 
 
+def _join_new_columns(df: pd.DataFrame, features: pd.DataFrame, source_rel: str) -> pd.DataFrame:
+    """Join derived columns onto ``df`` with a clear error instead of pandas' overlap crash."""
+    overlap = [c for c in features.columns if c in df.columns]
+    if overlap:
+        raise ValueError(
+            f"column(s) {overlap} already exist on {source_rel}; pass only new "
+            "columns/stats/windows or branch from an earlier table."
+        )
+    return df.join(features)
+
+
+def _temporal_bounds(session: RunSession, df: pd.DataFrame, spec) -> dict | None:
+    """Compute fold reach and prefix lengths once upfront for ordered/forecast runs."""
+    order = session.split_on
+    if not order or order not in df.columns:
+        return None
+    try:
+        folds = make_folds(
+            df[spec.target],
+            spec.task_type,
+            n_splits=spec.n_splits,
+            seed=spec.seed,
+            order=df[order].to_numpy(),
+        )
+        periods = to_periods(df[order])
+    except Exception:  # noqa: BLE001
+        return None
+    reaches = [
+        float(np.nanmax(periods[va]) - np.nanmax(periods[tr]))
+        for tr, va in folds
+        if len(tr) and len(va)
+    ]
+    prefixes = [
+        float(np.nanmax(periods[tr]) - np.nanmin(periods[tr]))
+        for tr, _ in folds
+        if len(tr)
+    ]
+    if not reaches or not prefixes:
+        return None
+    fold_reach = round(max(reaches), 3)
+    shortest_prefix = round(min(prefixes), 3)
+    longest_prefix = round(max(prefixes), 3)
+    bounds: dict = {
+        "order_column": order,
+        "fold_reach": fold_reach,
+        "shortest_training_prefix": shortest_prefix,
+        "longest_training_prefix": longest_prefix,
+    }
+    if spec.forecast_horizon is not None:
+        bounds["forecast_horizon"] = spec.forecast_horizon
+        bounds["min_history_window"] = round(max(float(spec.forecast_horizon), fold_reach), 3)
+    if spec.forecast_length is not None:
+        bounds["forecast_length"] = spec.forecast_length
+    return bounds
+
+
 def _profile_streams(session: RunSession, df: pd.DataFrame) -> dict:
     out = {}
     for name in session.stream_names():
@@ -131,6 +187,7 @@ def inspect_data(session: RunSession, table: str | None = None) -> dict:
 
     unavailable = unavailable_at_predict_time(session, df)
     streams = _profile_streams(session, df)
+    temporal = _temporal_bounds(session, df, spec)
     columns = prof["columns"]
     truncated = len(columns) > MAX_REPORTED_COLUMNS
     shown = dict(list(columns.items())[:MAX_REPORTED_COLUMNS])
@@ -159,6 +216,7 @@ def inspect_data(session: RunSession, table: str | None = None) -> dict:
         "columns_truncated": truncated,
         "non_numeric_columns": dropped,
         **({"columns_not_available_at_predict_time": unavailable} if unavailable else {}),
+        **({"temporal_bounds": temporal} if temporal else {}),
         **(
             {
                 "future_known_columns": list(session.future_known),
@@ -257,7 +315,7 @@ def fit_encoding(
         )
     train_features, encoder = _fit_encoding(df, columns, method, **kwargs)
 
-    out = df.join(train_features)
+    out = _join_new_columns(df, train_features, session.rel(path))
     table_id = journal.next_table_id(session.run_dir)
     out_path = session.ctx.path("tables", f"{table_id}.parquet")
     save_parquet(out, out_path)
@@ -302,8 +360,9 @@ def fit_group_stats(
     stat: str = "mean",
     table: str | None = None,
     stats: list[str] | None = None,
+    relative: list[str] | None = None,
 ) -> dict:
-    """Out-of-fold per-group summary statistic(s) of a non-target column."""
+    """Out-of-fold per-group summary statistic(s) (and optional diff/ratio/zscore) of a non-target column."""
     refusal = _refuse_if_finished(session)
     if refusal is not None:
         return refusal
@@ -328,6 +387,13 @@ def fit_group_stats(
         raise ValueError(
             f"cannot group by {unavailable_keys}: these columns will not exist at predict time."
         )
+    value_unavailable = bool(not_producible_at_predict_time(session, path, [value]))
+    if relative and value_unavailable:
+        raise ValueError(
+            f"cannot compute relative group features {list(relative)} of {value!r} because "
+            f"{value!r} will not exist at predict time. Omit relative to emit stored group "
+            "statistics only."
+        )
 
     folds = make_folds(
         df[spec.target],
@@ -336,9 +402,11 @@ def fit_group_stats(
         seed=spec.seed,
         order=fold_order(session, df),
     )
-    train_features, encoder = _fit_group_stats(df, by, value, stat, folds=folds, stats=stats)
+    train_features, encoder = _fit_group_stats(
+        df, by, value, stat, folds=folds, stats=stats, relative=relative
+    )
 
-    out = df.join(train_features)
+    out = _join_new_columns(df, train_features, session.rel(path))
     table_id = journal.next_table_id(session.run_dir)
     out_path = session.ctx.path("tables", f"{table_id}.parquet")
     save_parquet(out, out_path)
@@ -361,6 +429,7 @@ def fit_group_stats(
             "value_column": value,
             "stat": encoder.stat,
             "stats": list(encoder.stats),
+            **({"relative": list(encoder.relative)} if encoder.relative else {}),
             "new_columns": new_columns,
             "n_steps": len(lineage.steps),
             **scored,
@@ -368,7 +437,6 @@ def fit_group_stats(
     )
 
     n_missing = int(out[new_columns[0]].isna().sum())
-    value_unavailable = bool(not_producible_at_predict_time(session, path, [value]))
     res = {
         "table": session.rel(out_path),
         "new_columns": new_columns,
@@ -462,7 +530,7 @@ def fit_history(
         windows=windows or (),
     )
 
-    out = df.join(train_features)
+    out = _join_new_columns(df, train_features, session.rel(path))
     table_id = journal.next_table_id(session.run_dir)
     out_path = session.ctx.path("tables", f"{table_id}.parquet")
     save_parquet(out, out_path)
@@ -628,7 +696,7 @@ def fit_stream_aggregate(
     train_features, encoder = _fit_stream_aggregate(
         df, stream_df, encoder, folds=folds, forecast_horizon=spec.forecast_horizon
     )
-    out = df.join(train_features)
+    out = _join_new_columns(df, train_features, session.rel(path))
     new_columns = encoder.output_columns
 
     table_id = journal.next_table_id(session.run_dir)
@@ -757,7 +825,7 @@ def fit_future_covariate_window(
     train_features, encoder = _fit_future_covariate_window(
         df, by, value, order, spec.forecast_length, aggregates
     )
-    out = df.join(train_features)
+    out = _join_new_columns(df, train_features, session.rel(path))
     table_id = journal.next_table_id(session.run_dir)
     out_path = session.ctx.path("tables", f"{table_id}.parquet")
     save_parquet(out, out_path)

@@ -335,3 +335,145 @@ def test_feature_pipeline_exports_and_loads_without_model_file(tmp_path):
     assert len(X_new) == 5
     with pytest.raises(ValueError, match="attached to a Run"):
         loaded.training_table()
+
+
+# ----------------------------------------- core harness & search-loop upgrades
+
+
+def test_inspect_data_reports_temporal_bounds_for_ordered_runs(tmp_path, reg_session):
+    assert "temporal_bounds" not in inspect_data(reg_session)
+
+    days = pd.date_range("2020-01-01", periods=150)
+    df = pd.DataFrame({"store": np.repeat(["s1", "s2"], len(days)), "date": np.tile(days, 2)})
+    df["y"] = 10.0 + np.arange(len(df)) * 0.01
+    path = tmp_path / "panel.csv"
+    df.to_csv(path, index=False)
+    s = RunSession(
+        str(tmp_path / "ordered"),
+        str(path),
+        TaskSpec(target="y", n_splits=3, forecast_horizon=7.0, forecast_length=14.0),
+        split_on="date",
+        workflow="forecast",
+    )
+    info = inspect_data(s)
+    tb = info["temporal_bounds"]
+    assert tb["order_column"] == "date"
+    assert tb["forecast_horizon"] == 7.0
+    assert tb["forecast_length"] == 14.0
+    assert tb["min_history_window"] >= tb["fold_reach"] >= 7.0
+    assert tb["shortest_training_prefix"] < tb["longest_training_prefix"]
+
+
+def test_global_incumbent_and_feature_gains_surface_on_tables(reg_session):
+    out = transform_features(
+        reg_session,
+        "def transform_features(df):\n"
+        "    df = df.copy()\n"
+        "    df['const_zero'] = 0.0\n"
+        "    df['strong'] = df['x1'] * 3.0\n"
+        "    return df\n",
+    )
+    assert "best_table" in out and "vs_best_table" in out
+    assert isinstance(out["top_features"], dict) and len(out["top_features"]) >= 1
+    assert "const_zero" in out.get("zero_gain_columns", [])
+
+    j_out = diagnostics.explore_journal(
+        reg_session,
+        "def explore(tables):\n"
+        "    r = tables.iloc[0]\n"
+        "    return {'top': r['top_features'], 'zeros': r['zero_gain_columns']}\n",
+    )
+    assert "const_zero" in j_out["result"]["zeros"]
+
+
+def test_relative_group_stats_roundtrip_and_refuses_unservable_value(tmp_path, reg_session):
+    out = fit_group_stats(
+        reg_session,
+        by=["a"],
+        value="x1",
+        stats=["mean", "std"],
+        relative=["diff", "ratio", "zscore"],
+    )
+    assert out["new_columns"] == [
+        "a_x1_mean",
+        "a_x1_std",
+        "a_x1_diff",
+        "a_x1_ratio",
+        "a_x1_zscore",
+    ]
+    assert out["probe_score"] is not None
+
+    # JSON roundtrip + refit_lineage
+    lineage = load_lineage(reg_session.resolve_table(out["table"]), "regression")
+    revived = ENCODER_CLASSES["group_stats"].from_dict(
+        json.loads(json.dumps(lineage.steps[0]["encoder"]))
+    )
+    raw = load_table(reg_session.source_path).drop(columns=["y"])
+    tx = revived.transform(raw)
+    np.testing.assert_allclose(tx["a_x1_diff"], raw["x1"] - tx["a_x1_mean"])
+    refit_df, _ = refit_lineage(lineage, load_table(reg_session.data_path), reg_session.resolved())
+    assert "a_x1_zscore" in refit_df.columns
+
+    # Refused when `value` will not exist at predict time
+    srv = RunSession(
+        str(tmp_path / "srv_rel"),
+        reg_session.source_path,
+        TaskSpec(target="y", task_type="regression", metric="rmse", n_splits=3),
+        serving_columns=["a", "b", "x2"],  # x1 absent at serving
+    )
+    inspect_data(srv)
+    with pytest.raises(ValueError, match="will not exist at predict time"):
+        fit_group_stats(srv, by=["a"], value="x1", stats=["mean"], relative=["diff"])
+
+
+def test_sandbox_prebinds_np_and_pd_and_overlap_guard_gives_clear_error(reg_session):
+    # No explicit `import numpy as np` or `import pandas as pd` needed
+    exp = diagnostics.explore_data(
+        reg_session,
+        "def explore(df):\n"
+        "    return {'n_na': int(pd.isna(df['x1']).sum()), 'mean': round(float(np.mean(df['x1'])), 3)}\n",
+    )
+    assert exp["result"]["n_na"] == 0
+
+    t1 = transform_features(
+        reg_session,
+        "def transform_features(df):\n"
+        "    df = df.copy()\n"
+        "    df['abs_x1'] = np.abs(df['x1'])\n"
+        "    return df\n",
+    )
+    assert "abs_x1" in t1["new_columns"]
+
+    # Column overlap produces a clear actionable error instead of pandas' join crash
+    enc = fit_encoding(reg_session, ["a"], "frequency")
+    with pytest.raises(ValueError, match="already exist on"):
+        fit_encoding(reg_session, ["a"], "frequency", table=enc["table"])
+
+
+def test_history_compaction_keeps_recent_turns_and_shrinks_old_outputs():
+    pytest.importorskip("pydantic_ai")
+    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart
+
+    from tabular_agent.search.agent import KEEP_RECENT_MESSAGES, _compact_history
+
+    msgs = [ModelRequest(parts=[ToolReturnPart(tool_name="inspect_data", content={"big": "x" * 2000}, tool_call_id="c0")])]
+    # Old explore_data and old large table return (outside KEEP_RECENT_MESSAGES)
+    msgs.append(ModelRequest(parts=[ToolReturnPart(tool_name="explore_data", content={"rows": list(range(200))}, tool_call_id="c1")]))
+    msgs.append(ModelRequest(parts=[ToolReturnPart(tool_name="transform_features", content={"table": "tables/t1.parquet", "probe_score": 0.42, "extra": "z" * 1000}, tool_call_id="c2")]))
+    # Fill with KEEP_RECENT_MESSAGES recent messages
+    for i in range(KEEP_RECENT_MESSAGES):
+        msgs.append(ModelResponse(parts=[TextPart(f"turn {i}")]))
+
+    compacted = _compact_history(msgs)
+    assert len(compacted) == len(msgs)
+    # Message 0 (opening) stays untouched
+    assert compacted[0].parts[0].content["big"] == "x" * 2000
+    # Old explore_data compacted
+    assert compacted[1].parts[0].content["compacted"] is True
+    assert compacted[1].parts[0].tool_call_id == "c1"
+    # Old large transform_features preserves table & score
+    assert compacted[2].parts[0].content["compacted"] is True
+    assert compacted[2].parts[0].content["table"] == "tables/t1.parquet"
+    assert compacted[2].parts[0].content["probe_score"] == 0.42
+    # Recent turns verbatim
+    assert compacted[-1].parts[0].content == f"turn {KEEP_RECENT_MESSAGES - 1}"

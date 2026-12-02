@@ -271,7 +271,7 @@ def _run_filter(fn, df):
 printed = io.StringIO()
 try:
     with contextlib.redirect_stdout(printed):
-        ns = {}
+        ns = {"np": np, "pd": pd}
         exec(cfg["code"], ns)
         fn = ns.get(cfg["func_name"])
         if not callable(fn):

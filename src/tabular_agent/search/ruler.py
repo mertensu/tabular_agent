@@ -747,6 +747,12 @@ def score_table(
     gain_summary = summarize_new_column_gains(fit.feature_gains, new_columns)
     if gain_summary is not None:
         out["new_column_gains"] = gain_summary
+    if fit.feature_gains:
+        ordered_gains = sorted(fit.feature_gains.items(), key=lambda kv: (-kv[1], kv[0]))
+        out["top_features"] = {k: round(float(v), 4) for k, v in ordered_gains[:5] if v > 0.0}
+        zeros = [k for k, v in ordered_gains if v == 0.0]
+        if zeros:
+            out["zero_gain_columns"] = zeros[:15]
     return out
 
 
@@ -824,6 +830,21 @@ def progress(session: RunSession) -> dict:
     )
 
 
+def _global_incumbent(session: RunSession, metric: str) -> tuple[str, float] | None:
+    """Best scored table so far (including the raw work table), by search ruler score."""
+    j = journal.load(session.run_dir)
+    best = stop.best_probe_table(j.get("tables") or [], metric)
+    work = j.get("work_probe") or {}
+    work_score = work.get("probe_score")
+    work_rel = session.rel(session.data_path)
+    if best is None:
+        return (work_rel, float(work_score)) if work_score is not None else None
+    best_path, best_score = best["path"], float(best["probe_score"])
+    if work_score is not None and gain(float(work_score), best_score, metric) > 0:
+        return (work_rel, float(work_score))
+    return (best_path, best_score)
+
+
 def agent_score_fields(session: RunSession, scored: dict) -> dict:
     """Public ruler fields returned to the agent on every table-creation call."""
     out = {
@@ -831,5 +852,14 @@ def agent_score_fields(session: RunSession, scored: dict) -> dict:
         for k, v in scored.items()
         if k not in ("eligible_ancestor", "probe_vs_eligible_ancestor_interval")
     }
+    if scored.get("probe_score") is not None:
+        metric = (journal.load(session.run_dir).get("task") or {}).get(
+            "metric"
+        ) or session.resolved().metric
+        incumbent = _global_incumbent(session, metric)
+        if incumbent is not None:
+            best_path, best_score = incumbent
+            out["best_table"] = {"table": best_path, "score": best_score}
+            out["vs_best_table"] = gain(float(scored["probe_score"]), best_score, metric)
     out["budget"] = stop.budget_line(progress(session))
     return out

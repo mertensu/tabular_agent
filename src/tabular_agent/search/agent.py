@@ -1,6 +1,7 @@
 """PydanticAI feature-discovery loop (single unified profile)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import json
 import os
 
 from . import diagnostics, finalize, journal, tools
@@ -117,6 +118,69 @@ def _retryable(call, ctx=None):
         raise ModelRetry(str(e)) from e
 
 
+KEEP_RECENT_MESSAGES = 16
+COMPACT_THRESHOLD_CHARS = 600
+_ALWAYS_COMPACT_TOOLS = frozenset({"explore_data", "explore_residuals", "explore_journal"})
+
+
+def _summarize_old_tool_return(tool_name: str, content) -> dict:
+    """Shrink an old verbose tool return while keeping tool-call pairing and key facts."""
+    if isinstance(content, dict):
+        if content.get("rejected"):
+            return {
+                "compacted": True,
+                "tool": tool_name,
+                "rejected": True,
+                "reason": str(content.get("reason", ""))[:120],
+            }
+        kept = {
+            k: content[k]
+            for k in ("table", "source_table", "new_columns", "probe_score", "probe_vs_source_table")
+            if k in content
+        }
+        if kept:
+            return {"compacted": True, **kept}
+    return {
+        "compacted": True,
+        "tool": tool_name,
+        "note": "Old diagnostic output compacted; query `explore_journal` if needed.",
+    }
+
+
+def _compact_history(messages: list) -> list:
+    """Keep the opening message and the latest turns verbatim; compact older verbose tool returns."""
+    if len(messages) <= KEEP_RECENT_MESSAGES + 1:
+        return messages
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+
+    cutoff = len(messages) - KEEP_RECENT_MESSAGES
+    compacted: list = []
+    for idx, msg in enumerate(messages):
+        if idx == 0 or idx >= cutoff or not isinstance(msg, ModelRequest):
+            compacted.append(msg)
+            continue
+        new_parts = []
+        changed = False
+        for part in msg.parts:
+            if isinstance(part, ToolReturnPart):
+                raw_size = len(json.dumps(part.content, default=str))
+                if (
+                    part.tool_name in _ALWAYS_COMPACT_TOOLS
+                    or raw_size > COMPACT_THRESHOLD_CHARS
+                ):
+                    new_parts.append(
+                        replace(
+                            part,
+                            content=_summarize_old_tool_return(part.tool_name, part.content),
+                        )
+                    )
+                    changed = True
+                    continue
+            new_parts.append(part)
+        compacted.append(replace(msg, parts=new_parts) if changed else msg)
+    return compacted
+
+
 def build_agent(model=DEFAULT_MODEL, *, workflow: str = "general"):
     """Build the feature-discovery agent.
 
@@ -131,6 +195,7 @@ def build_agent(model=DEFAULT_MODEL, *, workflow: str = "general"):
         )
 
     from pydantic_ai import Agent, RunContext
+    from pydantic_ai.capabilities import ProcessHistory
 
     agent = Agent(
         model,
@@ -138,6 +203,7 @@ def build_agent(model=DEFAULT_MODEL, *, workflow: str = "general"):
         system_prompt=SYSTEM_PROMPT,
         defer_model_check=True,
         retries=TOOL_RETRIES,
+        capabilities=[ProcessHistory(_compact_history)],
     )
 
     @agent.system_prompt(dynamic=True)
@@ -207,16 +273,24 @@ def build_agent(model=DEFAULT_MODEL, *, workflow: str = "general"):
         value: str,
         stat: str = "mean",
         stats: list[str] | None = None,
+        relative: list[str] | None = None,
         table: str | None = None,
     ) -> dict:
         """Out-of-fold per-group statistic(s) of a non-target column.
 
-        Pass `stats=['mean', 'std', 'count']` to compute several stats in one step.
-        `value` need not exist at predict time; `by` columns must.
+        Pass `stats=['mean', 'std', 'count']` for multiple stats in one step, and
+        `relative=['diff', 'ratio', 'zscore']` for row-vs-group deviations when
+        `value` is available at predict time (`by` columns must always exist at serve).
         """
         return _retryable(
             lambda: tools.fit_group_stats(
-                ctx.deps.session, by=by, value=value, stat=stat, stats=stats, table=table
+                ctx.deps.session,
+                by=by,
+                value=value,
+                stat=stat,
+                stats=stats,
+                relative=relative,
+                table=table,
             ),
             ctx,
         )

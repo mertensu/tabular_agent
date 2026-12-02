@@ -94,7 +94,13 @@ def _refit_encoder(
         return fit_encoding(df, e["columns"], "categorical")
     if kind == "group_stats":
         return fit_group_stats(
-            df, e["by"], e["value"], e["stat"], folds=folds(), stats=e.get("stats")
+            df,
+            e["by"],
+            e["value"],
+            e["stat"],
+            folds=folds(),
+            stats=e.get("stats"),
+            relative=e.get("relative"),
         )
     if kind == "history":
         if order is None:

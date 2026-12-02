@@ -165,6 +165,8 @@ _TABLE_COLUMNS = [
     "probe_vs_source_mode",
     "probe_vs_source_sign_stable",
     "unchanged_features",
+    "top_features",
+    "zero_gain_columns",
 ]
 
 
@@ -196,6 +198,8 @@ def _journal_frames(session: RunSession) -> dict:
                 "ruler_rounds": t.get("ruler_rounds"),
                 "probe_vs_source_table": t.get("probe_vs_source_table"),
                 "unchanged_features": bool(t.get("unchanged_features", False)),
+                "top_features": t.get("top_features") or {},
+                "zero_gain_columns": t.get("zero_gain_columns") or [],
                 **_interval_columns(t),
             }
             for t in j.get("tables") or []

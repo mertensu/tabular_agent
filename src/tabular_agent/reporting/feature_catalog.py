@@ -60,7 +60,7 @@ def _encoder_description(stored: dict) -> tuple[list[str], str, str]:
         sources = [*stored["by"], stored["value"]]
         recipe = {
             key: stored[key]
-            for key in ("by", "value", "stat", "stats")
+            for key in ("by", "value", "stat", "stats", "relative")
             if key in stored
         }
         return (
