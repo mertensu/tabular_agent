@@ -154,13 +154,31 @@ def test_progress_event_formatting_and_callback(tmp_path, capsys):
                 "probe_score": 0.8421,
                 "probe_vs_source_table": 0.0154,
                 "vs_best_table": 0.0154,
-                "budget": "1/20 tables, 4s/60s fit",
+                "budget": "1 tables built, 59 left, 30 minutes left.",
             },
         },
         elapsed_s=18.2,
+        metric="auc",
     )
-    assert "[00:18] t1 fit_group_stats (+2 cols) -> val=0.8421 (+0.0154) *best*" in table_line
-    assert "[1/20 tables, 4s/60s fit]" in table_line
+    assert "[00:18] t1 fit_group_stats (+2 features) -> val auc 0.8421 (better by 0.0154) ★ best" in table_line
+    assert "[1 tables built, 59 left, 30 minutes left]" in table_line
+
+    worse_line = format_progress_event(
+        {
+            "event": "tool",
+            "tool": "transform_features",
+            "result": {
+                "table": "tables/t2.parquet",
+                "new_columns": ["c"],
+                "probe_score": 0.1450,
+                "probe_vs_source_table": -0.0043,
+                "vs_best_table": -0.0043,
+            },
+        },
+        elapsed_s=21.0,
+        metric="rmspe",
+    )
+    assert worse_line == "[00:21] t2 transform_features (+1 feature) -> val rmspe 0.1450 (worse by 0.0043)"
 
     skipped_line = format_progress_event(
         {
@@ -184,6 +202,7 @@ def test_progress_event_formatting_and_callback(tmp_path, capsys):
             "tool": "finalize_run",
             "result": {
                 "bundle_dir": "bundle",
+                "metric": "auc",
                 "shipped_table": {"table": "tables/t1.parquet"},
                 "val_score": 0.8512,
                 "holdout_score": 0.8479,
@@ -192,7 +211,7 @@ def test_progress_event_formatting_and_callback(tmp_path, capsys):
         },
         elapsed_s=62.0,
     )
-    assert fin_line == "[01:02] finalize -> winner=t1 | val=0.8512 | holdout=0.8479 | baseline=0.5000"
+    assert fin_line == "[01:02] finalize -> kept t1 | val auc 0.8512 | holdout 0.8479 | baseline 0.5000"
 
     # End-to-end: inspect() needs no model; verbose=True prints start/done; on_event fires.
     df = pd.DataFrame(

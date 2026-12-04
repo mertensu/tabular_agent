@@ -111,11 +111,17 @@ def _fmt_elapsed(elapsed_s: float) -> str:
     return f"{minutes:02d}:{seconds:02d}"
 
 
-def format_progress_event(event: dict[str, Any], elapsed_s: float) -> str | None:
-    """Format a live progress event into a single readable console line."""
+def format_progress_event(
+    event: dict[str, Any],
+    elapsed_s: float,
+    *,
+    metric: str | None = None,
+) -> str | None:
+    """Format a live progress event into a single human-readable console line."""
     stamp = _fmt_elapsed(elapsed_s)
     kind = event.get("event")
     tool = event.get("tool") or ""
+    metric_label = f"val {metric}" if metric else "val"
 
     if kind == "retry":
         first_line = str(event.get("error") or "").splitlines()[0].strip()
@@ -133,15 +139,17 @@ def format_progress_event(event: dict[str, Any], elapsed_s: float) -> str | None
 
     if tool == "finalize_run":
         if "bundle_dir" not in res:
-            return f"[{stamp}] finalize_run -> reviewing branches before packaging"
+            return f"[{stamp}] finalize -> checking unmerged branches before packaging"
         winner = _short_table((res.get("shipped_table") or {}).get("table")) or "raw"
-        parts = [f"winner={winner}"]
+        fin_metric = res.get("metric") or metric
+        fin_label = f"val {fin_metric}" if fin_metric else "val"
+        parts = [f"kept {winner}"]
         if res.get("val_score") is not None:
-            parts.append(f"val={res['val_score']:.4f}")
+            parts.append(f"{fin_label} {res['val_score']:.4f}")
         if res.get("holdout_score") is not None:
-            parts.append(f"holdout={res['holdout_score']:.4f}")
+            parts.append(f"holdout {res['holdout_score']:.4f}")
         if res.get("baseline_score") is not None:
-            parts.append(f"baseline={res['baseline_score']:.4f}")
+            parts.append(f"baseline {res['baseline_score']:.4f}")
         return f"[{stamp}] finalize -> " + " | ".join(parts)
 
     if tool == "inspect_data":
@@ -162,7 +170,8 @@ def format_progress_event(event: dict[str, Any], elapsed_s: float) -> str | None
         if res.get("unchanged_features"):
             return f"[{stamp}] {tbl} {tool} -> unchanged (skipped)"
         added = res.get("new_columns") or []
-        cols_s = f" (+{len(added)} cols)" if added else ""
+        unit = "feature" if len(added) == 1 else "features"
+        cols_s = f" (+{len(added)} {unit})" if added else ""
         score = res.get("probe_score")
         delta = res.get("probe_vs_source_table")
         vs_best = res.get("vs_best_table")
@@ -170,10 +179,17 @@ def format_progress_event(event: dict[str, Any], elapsed_s: float) -> str | None
         if score is None:
             reason = res.get("probe_unavailable") or "unscored"
             return f"[{stamp}] {tbl} {tool}{cols_s} -> {reason}"
-        delta_s = f" ({delta:+.4f})" if delta is not None else ""
-        best_s = " *best*" if (vs_best is not None and vs_best >= 0) else ""
-        budget_s = f"  [{budget}]" if budget else ""
-        return f"[{stamp}] {tbl} {tool}{cols_s} -> val={score:.4f}{delta_s}{best_s}{budget_s}"
+        if delta is None:
+            delta_s = ""
+        elif delta > 1e-12:
+            delta_s = f" (better by {delta:.4f})"
+        elif delta < -1e-12:
+            delta_s = f" (worse by {abs(delta):.4f})"
+        else:
+            delta_s = " (no change)"
+        best_s = " ★ best" if (vs_best is not None and vs_best >= 0) else ""
+        budget_s = f"  [{str(budget).rstrip('.')}]" if budget else ""
+        return f"[{stamp}] {tbl} {tool}{cols_s} -> {metric_label} {score:.4f}{delta_s}{best_s}{budget_s}"
 
     return f"[{stamp}] {tool}"
 
@@ -588,9 +604,17 @@ def run(
     started = time.monotonic()
     callback = on_event
     if callback is None and verbose:
+        resolved_metric = None
+        if hasattr(session, "resolved"):
+            try:
+                resolved_metric = session.resolved().metric
+            except Exception:  # noqa: BLE001
+                resolved_metric = None
 
         def _print_event(event: dict[str, Any]) -> None:
-            line = format_progress_event(event, time.monotonic() - started)
+            line = format_progress_event(
+                event, time.monotonic() - started, metric=resolved_metric
+            )
             if line:
                 print(line, flush=True)
 

@@ -24,6 +24,7 @@ from .inspect import (
     table_paths,
 )
 from .io import load_table, save_parquet
+from .metrics import greater_is_better
 from .reporting import (
     FeatureExplanation,
     FeatureGuide,
@@ -1014,15 +1015,18 @@ class Agent:
         )
         if show_progress:
             resolved_spec = session.resolved()
+            direction = (
+                "higher is better" if greater_is_better(resolved_spec.metric) else "lower is better"
+            )
             model_label = (
                 resolved_model
                 if isinstance(resolved_model, str)
                 else (self.model if isinstance(self.model, str) else type(resolved_model).__name__)
             )
             print(
-                f"[tabular-agent] starting {self.workflow} run "
-                f"(target={resolved_spec.target}, metric={resolved_spec.metric}, "
-                f"model={model_label}, run_dir={run_dir})",
+                f"[tabular-agent] starting {self.workflow} run — "
+                f"target: {resolved_spec.target} | metric: {resolved_spec.metric} ({direction}) | "
+                f"model: {model_label}",
                 flush=True,
             )
         try:

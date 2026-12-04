@@ -85,25 +85,26 @@ run.bundle.save("my_model")
 
 ## What a run looks like
 
-During `agent.run(plan)`, each candidate table prints live validation feedback:
+While `agent.run(plan)` searches, it prints one live status line per step: which feature tool ran (`t1`, `t2`, ...), how many features it added, its held-out validation score vs. its parent step, and whether it set a new best:
 
 ```text
-[tabular-agent] starting forecast run (target=demand, metric=rmspe, model=anthropic:claude-sonnet-4-6, run_dir=...)
+[tabular-agent] starting forecast run — target: demand | metric: rmspe (lower is better) | model: anthropic:claude-sonnet-4-6
 [00:02] inspect_data -> raw (180,000 rows x 14 cols)
-[00:14] t1 transform_features (+9 cols) -> val=0.2333 (+0.0214) *best*  [1/20 tables, 6s/300s fit]
-[00:26] t2 fit_encoding (+4 cols) -> val=0.1471 (+0.0861) *best*  [2/20 tables, 13s/300s fit]
-[00:41] t3 fit_history (+6 cols) -> val=0.1407 (+0.0064) *best*  [3/20 tables, 22s/300s fit]
-[01:18] finalize -> winner=t3 | val=0.1214 | baseline=0.5120
+[00:14] t1 transform_features (+9 features) -> val rmspe 0.2333 (better by 0.0214) ★ best  [1 tables built, 59 left, 30 minutes left]
+[00:26] t2 fit_encoding (+4 features) -> val rmspe 0.1471 (better by 0.0861) ★ best  [2 tables built, 58 left, 30 minutes left]
+[00:41] t3 fit_history (+6 features) -> val rmspe 0.1407 (better by 0.0064) ★ best  [3 tables built, 57 left, 29 minutes left]
+[01:18] finalize -> kept t3 | val rmspe 0.1214 | baseline 0.5120
 [tabular-agent] done in 78.4s -> runs/.../run_report.md
 ```
 
 And `agent.explain_features(run)` turns the winning pipeline into an auditable **Feature Breakdown** grounded strictly in recorded recipes and LightGBM split gain (no raw rows sent to the LLM):
 
-```markdown
-# Feature Breakdown — `demand` (rmspe)
+<details open>
+<summary><strong>Example output: <code>agent.explain_features(run)</code></strong></summary>
 
-> *Importance = share of total training-loss reduction (split gain) across LightGBM trees.
-> Correlated features split this credit; this measures model usage, not causal effect.*
+#### Feature Breakdown — `demand` (rmspe)
+
+> *Importance = share of total training-loss reduction (split gain) across LightGBM trees. Correlated features split this credit; this measures model usage, not causal effect.*
 
 | Feature | Kind | Step | Importance |
 |---|---|---|---:|
@@ -114,11 +115,12 @@ And `agent.explain_features(run)` turns the winning pipeline into an auditable *
 | `day_of_week` | `input` | `—` | 4.8% |
 | `day_of_year` | `row_transform` | `t1` | 1.8% |
 
-### `unit_id_demand_364_mean` (`history` — **35.7% importance**)
+**`unit_id_demand_364_mean`** (`history` — **35.7% importance**)
 - **What it computes:** Rolling 364-day mean of past `demand` per `unit_id` ordered by `date`, strictly lagging by the forecast horizon (no current or future rows).
 - **Why it helps:** Captures each unit's full-year seasonal baseline so tree splits can focus on deviations driven by campaigns and calendar effects.
 - **Measured evidence:** 35.7% LightGBM split-gain share (rank #1); step `t3` improved validation RMSPE by `0.0064` over `t2`.
-```
+
+</details>
 
 ## LLM providers & local models
 
