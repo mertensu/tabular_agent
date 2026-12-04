@@ -1,9 +1,34 @@
 [project]
 name = "tabular-agent"
-version = "0.1.0"
+version = "0.2.0"
+description = "Leakage-safe, LLM-driven feature discovery and replayable tabular pipelines."
+readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Ulf Mertens" }]
+keywords = [
+    "tabular",
+    "machine-learning",
+    "feature-engineering",
+    "automl",
+    "forecasting",
+    "lightgbm",
+    "llm-agent",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "numpy>=1.26",
     "pandas>=2.1",
@@ -15,8 +40,13 @@ dependencies = [
     "pydantic-ai>=2.19.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/mertensu/tabular_agent"
+Repository = "https://github.com/mertensu/tabular_agent"
+Issues = "https://github.com/mertensu/tabular_agent/issues"
+
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pytest-xdist>=3.8"]
 
 [build-system]
 requires = ["hatchling"]

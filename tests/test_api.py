@@ -262,7 +262,7 @@ def test_agent_run_delegates_to_session_and_finalizer(monkeypatch, tmp_path):
     plan.split_on = False
     called = {}
 
-    def fake_run(session, prompt, model):
+    def fake_run(session, prompt, model, **_):
         called["session"] = session
         called["prompt"] = prompt
         called["model"] = model
@@ -298,7 +298,7 @@ def test_a_crashed_agent_run_is_still_finalized_and_the_error_raised(monkeypatch
     plan.serving_columns = ["x"]
     plan.split_on = False
 
-    def crashing_run(session, prompt, model):
+    def crashing_run(session, prompt, model, **_):
         raise TypeError("a tool bug the agent could not be told about")
 
     monkeypatch.setattr(public_api, "run_agent", crashing_run)
@@ -495,7 +495,7 @@ def test_forecasting_agent_passes_explicit_workflow_to_shared_engine(monkeypatch
     plan.forecast_horizon = 7
     called = {}
 
-    def fake_run(session, prompt, model):
+    def fake_run(session, prompt, model, **_):
         called["session"] = session
 
     def fake_finalize(session):
@@ -555,7 +555,7 @@ def test_a_declared_stream_reaches_a_forecast_run_and_nothing_else(monkeypatch, 
     assert "streams" in plan.summary()
     called = {}
 
-    def fake_run(session, prompt, model):
+    def fake_run(session, prompt, model, **_):
         called["session"] = session
 
     def fake_finalize(session):

@@ -36,7 +36,7 @@ IID_TOOLS = EXPECTED_TOOLS - {"fit_history", "fit_stream_aggregate"}
 
 
 def test_the_agent_has_exactly_the_leakage_safe_tools():
-    agent = build_agent()
+    agent = build_agent("openai:gpt-4o")
     assert set(agent._function_toolset.tools) == EXPECTED_TOOLS
 
 
@@ -64,7 +64,7 @@ def test_the_prompt_does_not_repeat_what_a_tool_docstring_already_says():
     """Per-tool facts ride along with the tool; the prompt is for what spans tools."""
     from tabular_agent.search.instructions import SYSTEM_PROMPT
 
-    agent = build_agent()
+    agent = build_agent("openai:gpt-4o")
     prompt = " ".join(SYSTEM_PROMPT.lower().split())
     for name, tool in agent._function_toolset.tools.items():
         for sentence in (tool.function_schema.description or "").split("."):
@@ -119,11 +119,120 @@ def test_the_run_state_reaches_the_model_only_once_there_is_a_run(tmp_path):
     assert "RUN STATE" in text and "rmsle" in text and "Best table so far" in text
 
 
-def test_default_model_is_swappable():
-    # Nothing about the harness is provider-specific; the model is one string.
-    assert DEFAULT_MODEL.startswith("anthropic:")
+def test_default_model_is_swappable(monkeypatch):
+    # No hardcoded provider default; explicit model or TABULAR_AGENT_MODEL is required.
+    from tabular_agent.search.agent import MODEL_ENV_VAR, resolve_model
+
+    assert DEFAULT_MODEL is None
+    monkeypatch.delenv(MODEL_ENV_VAR, raising=False)
+    with pytest.raises(ValueError, match="No LLM model configured"):
+        resolve_model(None)
+
+    monkeypatch.setenv(MODEL_ENV_VAR, "anthropic:claude-sonnet-4-6")
+    assert resolve_model(None) == "anthropic:claude-sonnet-4-6"
+    assert resolve_model("openai:gpt-4.1") == "openai:gpt-4.1"
+
     agent = build_agent("openai:gpt-4o")
     assert set(agent._function_toolset.tools) == EXPECTED_TOOLS
+
+
+def test_progress_event_formatting_and_callback(tmp_path, capsys):
+    import pandas as pd
+    from pydantic_ai.models.test import TestModel
+
+    import tabular_agent as ta
+    from tabular_agent.search.agent import format_progress_event
+
+    # Verify crisp single-line formatting for key event types.
+    table_line = format_progress_event(
+        {
+            "event": "tool",
+            "tool": "fit_group_stats",
+            "result": {
+                "table": "tables/t1.parquet",
+                "new_columns": ["a", "b"],
+                "probe_score": 0.8421,
+                "probe_vs_source_table": 0.0154,
+                "vs_best_table": 0.0154,
+                "budget": "1/20 tables, 4s/60s fit",
+            },
+        },
+        elapsed_s=18.2,
+    )
+    assert "[00:18] t1 fit_group_stats (+2 cols) -> val=0.8421 (+0.0154) *best*" in table_line
+    assert "[1/20 tables, 4s/60s fit]" in table_line
+
+    skipped_line = format_progress_event(
+        {
+            "event": "tool",
+            "tool": "transform_features",
+            "result": {"table": "tables/t2.parquet", "unchanged_features": True},
+        },
+        elapsed_s=22.0,
+    )
+    assert skipped_line == "[00:22] t2 transform_features -> unchanged (skipped)"
+
+    retry_line = format_progress_event(
+        {"event": "retry", "tool": "fit_encoding", "error": "column 'x' not found\ndetails", "rejected": False},
+        elapsed_s=5.0,
+    )
+    assert retry_line == "[00:05] fit_encoding retry: column 'x' not found"
+
+    fin_line = format_progress_event(
+        {
+            "event": "tool",
+            "tool": "finalize_run",
+            "result": {
+                "bundle_dir": "bundle",
+                "shipped_table": {"table": "tables/t1.parquet"},
+                "val_score": 0.8512,
+                "holdout_score": 0.8479,
+                "baseline_score": 0.5000,
+            },
+        },
+        elapsed_s=62.0,
+    )
+    assert fin_line == "[01:02] finalize -> winner=t1 | val=0.8512 | holdout=0.8479 | baseline=0.5000"
+
+    # End-to-end: inspect() needs no model; verbose=True prints start/done; on_event fires.
+    df = pd.DataFrame(
+        {"x": [float(i % 10) for i in range(60)], "y": [float((i % 10) * 2 + 1) for i in range(60)]}
+    )
+    plan = ta.Agent().inspect(df)
+    plan.target = "y"
+    plan.serving_columns = ["x"]
+    plan.split_on = False
+    plan.accept_identifier_proposals()
+    plan.reject_joins()
+
+    events = []
+    agent = ta.Agent(model=TestModel(call_tools=["inspect_data"]), run_root=tmp_path, verbose=True)
+    agent.run(plan, on_event=events.append)
+    out = capsys.readouterr().out
+    assert "[tabular-agent] starting iid run" in out
+    assert "[tabular-agent] done in" in out
+    assert any(e.get("tool") == "inspect_data" for e in events)
+
+
+def test_agent_run_without_model_fails_before_creating_run_dir(tmp_path, monkeypatch):
+    import pandas as pd
+
+    import tabular_agent as ta
+    from tabular_agent.search.agent import MODEL_ENV_VAR
+
+    monkeypatch.delenv(MODEL_ENV_VAR, raising=False)
+    df = pd.DataFrame({"x": [1.0, 2.0, 3.0] * 10, "y": [2.0, 4.0, 6.0] * 10})
+    agent = ta.Agent(run_root=tmp_path)
+    plan = agent.inspect(df)
+    plan.target = "y"
+    plan.serving_columns = ["x"]
+    plan.split_on = False
+    plan.accept_identifier_proposals()
+    plan.reject_joins()
+
+    with pytest.raises(ValueError, match="No LLM model configured"):
+        agent.run(plan)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_key_file_is_found_from_a_subdirectory(tmp_path, monkeypatch):
@@ -308,7 +417,7 @@ def test_run_returns_none_when_request_ceiling_hit(monkeypatch, tmp_path):
         run_dir = str(tmp_path)
 
     monkeypatch.setattr(agent_mod, "build_agent", lambda *a, **k: _Stub())
-    assert agent_mod.run(_Session(), "build the best table") is None
+    assert agent_mod.run(_Session(), "build the best table", model="openai:gpt-4o") is None
     assert (tmp_path / "messages.json").exists()
 
 
@@ -331,8 +440,8 @@ def test_gateway_model_sets_an_explicit_output_ceiling():
 
 
 def test_iid_and_forecast_workflows_expose_distinct_temporal_tools():
-    iid_tools = set(build_agent(workflow="iid")._function_toolset.tools)
-    forecast_tools = set(build_agent(workflow="forecast")._function_toolset.tools)
+    iid_tools = set(build_agent("openai:gpt-4o", workflow="iid")._function_toolset.tools)
+    forecast_tools = set(build_agent("openai:gpt-4o", workflow="forecast")._function_toolset.tools)
 
     assert iid_tools == EXPECTED_TOOLS - {"fit_history", "fit_stream_aggregate"}
     assert forecast_tools == EXPECTED_TOOLS | FORECAST_ONLY_TOOLS

@@ -368,6 +368,9 @@ def explain_run_features(
 
     from pydantic_ai import Agent
 
+    from ..search.agent import resolve_model
+
+    resolved_model = resolve_model(model)
     evidence = build_feature_evidence(run_path, max_features=max_features)
     prompt_payload = {
         "task": evidence["task"],
@@ -385,7 +388,7 @@ def explain_run_features(
         f"```json\n{json.dumps(prompt_payload, indent=2, default=str)}\n```"
     )
     explainer = Agent(
-        model,
+        resolved_model,
         output_type=FeatureGuide,
         system_prompt=_SYSTEM_PROMPT,
         defer_model_check=True,

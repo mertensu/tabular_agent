@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import shutil
+import time
 from typing import Any
 from uuid import uuid4
 import warnings
@@ -32,10 +34,9 @@ from .reporting import (
     update_report_contract,
 )
 from .search import (
-    DEFAULT_MODEL,
     RunSession,
     finalize_run,
-    gateway_model,
+    resolve_model,
     run as run_agent,
 )
 from .taskspec import TaskSpec
@@ -869,21 +870,16 @@ class Run:
 
     def explain_features(
         self,
-        model: Any = DEFAULT_MODEL,
+        model: Any = None,
         *,
         language: str = "en",
         max_features: int = 15,
         force: bool = False,
     ) -> FeatureGuideResult:
         """Generate (or return cached) plain-language Feature Breakdown for the run."""
-        resolved = (
-            gateway_model(model)
-            if isinstance(model, str) and "/" in model and ":" not in model
-            else model
-        )
         return explain_run_features(
             self.run_dir,
-            model=resolved,
+            model=model,
             language=language,
             max_features=max_features,
             force=force,
@@ -907,18 +903,20 @@ class Agent:
 
     def __init__(
         self,
-        model: Any = DEFAULT_MODEL,
+        model: Any = None,
         *,
         run_root: str | os.PathLike = "runs",
         val_fraction: float = 0.2,
         holdout_fraction: float | None = 0.2,
         fit_time_budget_s: float | None = None,
+        verbose: bool = True,
     ):
         self.model = model
         self.run_root = Path(run_root).expanduser().resolve()
         self.val_fraction = val_fraction
         self.holdout_fraction = holdout_fraction
         self.fit_time_budget_s = fit_time_budget_s
+        self.verbose = verbose
 
     def inspect(self, source: pd.DataFrame | str | os.PathLike) -> DataPlan:
         if isinstance(source, pd.DataFrame):
@@ -954,9 +952,7 @@ class Agent:
         return DataPlan.from_profile(profile_collection(source))
 
     def _resolved_model(self):
-        if isinstance(self.model, str) and "/" in self.model and ":" not in self.model:
-            return gateway_model(self.model)
-        return self.model
+        return resolve_model(self.model)
 
     def _validate_workflow(self, plan: DataPlan) -> None:
         if (
@@ -969,9 +965,20 @@ class Agent:
                 "use ForecastingAgent for predictions into the future"
             )
 
-    def run(self, plan: DataPlan, prompt: str | None = None) -> Run:
+    def run(
+        self,
+        plan: DataPlan,
+        prompt: str | None = None,
+        *,
+        verbose: bool | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> Run:
         plan.validate()
         self._validate_workflow(plan)
+        resolved_model = self._resolved_model()
+        show_progress = self.verbose if verbose is None else verbose
+        started = time.monotonic()
+
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         run_dir = self.run_root / f"{stamp}-{uuid4().hex[:8]}"
         data_path, manifest = plan.materialize(run_dir)
@@ -1005,12 +1012,27 @@ class Agent:
             streams=plan.streams or None,
             workflow=self.workflow,
         )
+        if show_progress:
+            resolved_spec = session.resolved()
+            model_label = (
+                resolved_model
+                if isinstance(resolved_model, str)
+                else (self.model if isinstance(self.model, str) else type(resolved_model).__name__)
+            )
+            print(
+                f"[tabular-agent] starting {self.workflow} run "
+                f"(target={resolved_spec.target}, metric={resolved_spec.metric}, "
+                f"model={model_label}, run_dir={run_dir})",
+                flush=True,
+            )
         try:
             run_agent(
                 session,
                 prompt
                 or "Inspect the data, discover honest leakage-safe features, and finalize the run.",
-                model=self._resolved_model(),
+                model=resolved_model,
+                verbose=show_progress,
+                on_event=on_event,
             )
         except Exception as error:
             try:
@@ -1025,7 +1047,15 @@ class Agent:
                 f"ta.Run({str(run_dir)!r})"
             )
             raise
-        return self._package(session, plan, manifest, run_dir)
+        run = self._package(session, plan, manifest, run_dir)
+        if show_progress:
+            elapsed = time.monotonic() - started
+            target_loc = run.report_path() if hasattr(run, "report_path") else run.run_dir
+            print(
+                f"[tabular-agent] done in {elapsed:.1f}s -> {target_loc}",
+                flush=True,
+            )
+        return run
 
     def _package(self, session, plan: DataPlan, manifest: dict, run_dir: Path) -> Run:
         bundle_path = run_dir / "bundle"
@@ -1056,7 +1086,7 @@ class Agent:
         target_run = run if isinstance(run, Run) else Run(run)
         return explain_run_features(
             target_run.run_dir,
-            model=self._resolved_model(),
+            model=self.model,
             language=language,
             max_features=max_features,
             force=force,
@@ -1070,12 +1100,13 @@ class ForecastingAgent(Agent):
 
     def __init__(
         self,
-        model: Any = DEFAULT_MODEL,
+        model: Any = None,
         *,
         run_root: str | os.PathLike = "runs",
         val_fraction: float = 0.2,
         holdout_fraction: float | None = None,
         fit_time_budget_s: float | None = None,
+        verbose: bool = True,
     ):
         super().__init__(
             model,
@@ -1083,6 +1114,7 @@ class ForecastingAgent(Agent):
             val_fraction=val_fraction,
             holdout_fraction=holdout_fraction,
             fit_time_budget_s=fit_time_budget_s,
+            verbose=verbose,
         )
 
     def _validate_workflow(self, plan: DataPlan) -> None:

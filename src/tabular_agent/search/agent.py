@@ -1,18 +1,21 @@
 """PydanticAI feature-discovery loop (single unified profile)."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 import json
 import os
+import time
+from typing import Any
 
 from . import diagnostics, finalize, journal, tools
 from .brief import render_brief
 from .instructions import FORECAST_SYSTEM_PROMPT, SYSTEM_PROMPT
 from .session import RunSession
 
-DEFAULT_MODEL = "anthropic:claude-opus-5"
+MODEL_ENV_VAR = "TABULAR_AGENT_MODEL"
+DEFAULT_MODEL: str | None = None
 REQUESTY_BASE_URL = "https://router.requesty.ai/v1"
 DEFAULT_KEY_PATH = "config.env"
-DEFAULT_GATEWAY_MODEL = "tensorx/deepseek-v4-flash"
 TOOL_RETRIES = 3
 GATEWAY_MAX_OUTPUT_TOKENS = 32768
 REQUEST_LIMIT = 300
@@ -73,9 +76,112 @@ def gateway_model(
     )
 
 
+def resolve_model(model: Any = None) -> Any:
+    """Resolve an explicit model or the ``TABULAR_AGENT_MODEL`` environment variable.
+
+    ``tabular-agent`` intentionally has no hardcoded default provider so users
+    explicitly pick the LLM provider and API key they want to pay for.
+    """
+    chosen = model
+    if chosen is None:
+        chosen = os.environ.get(MODEL_ENV_VAR, "").strip() or None
+    if chosen is None:
+        raise ValueError(
+            "No LLM model configured. Pass `model=...` (for example "
+            "'anthropic:claude-sonnet-4-6', 'openai:gpt-4.1', or "
+            "'google-gla:gemini-2.5-pro' with the matching provider API key "
+            f"exported), or set {MODEL_ENV_VAR} in your environment."
+        )
+    if isinstance(chosen, str) and "/" in chosen and ":" not in chosen:
+        return gateway_model(chosen)
+    return chosen
+
+
+def _short_table(path: str | None) -> str:
+    if not path:
+        return ""
+    base = os.path.basename(str(path))
+    stem, _ = os.path.splitext(base)
+    return stem or base
+
+
+def _fmt_elapsed(elapsed_s: float) -> str:
+    total = max(0, int(elapsed_s))
+    minutes, seconds = divmod(total, 60)
+    return f"{minutes:02d}:{seconds:02d}"
+
+
+def format_progress_event(event: dict[str, Any], elapsed_s: float) -> str | None:
+    """Format a live progress event into a single readable console line."""
+    stamp = _fmt_elapsed(elapsed_s)
+    kind = event.get("event")
+    tool = event.get("tool") or ""
+
+    if kind == "retry":
+        first_line = str(event.get("error") or "").splitlines()[0].strip()
+        if len(first_line) > 96:
+            first_line = first_line[:93] + "..."
+        status = "rejected" if event.get("rejected") else "retry"
+        return f"[{stamp}] {tool} {status}: {first_line}"
+
+    if kind != "tool":
+        return None
+
+    res = event.get("result")
+    if not isinstance(res, dict):
+        return f"[{stamp}] {tool}"
+
+    if tool == "finalize_run":
+        if "bundle_dir" not in res:
+            return f"[{stamp}] finalize_run -> reviewing branches before packaging"
+        winner = _short_table((res.get("shipped_table") or {}).get("table")) or "raw"
+        parts = [f"winner={winner}"]
+        if res.get("val_score") is not None:
+            parts.append(f"val={res['val_score']:.4f}")
+        if res.get("holdout_score") is not None:
+            parts.append(f"holdout={res['holdout_score']:.4f}")
+        if res.get("baseline_score") is not None:
+            parts.append(f"baseline={res['baseline_score']:.4f}")
+        return f"[{stamp}] finalize -> " + " | ".join(parts)
+
+    if tool == "inspect_data":
+        tbl = _short_table(res.get("table")) or "raw"
+        rows = res.get("n_rows")
+        cols = res.get("n_columns")
+        if rows is not None and cols is not None:
+            return f"[{stamp}] inspect_data -> {tbl} ({rows:,} rows x {cols} cols)"
+        return f"[{stamp}] inspect_data -> {tbl}"
+
+    if tool in ("explore_data", "explore_residuals", "explore_journal"):
+        tbl = _short_table(res.get("table"))
+        suffix = f" ({tbl})" if tbl else ""
+        return f"[{stamp}] {tool}{suffix}"
+
+    if "table" in res:
+        tbl = _short_table(res.get("table"))
+        if res.get("unchanged_features"):
+            return f"[{stamp}] {tbl} {tool} -> unchanged (skipped)"
+        added = res.get("new_columns") or []
+        cols_s = f" (+{len(added)} cols)" if added else ""
+        score = res.get("probe_score")
+        delta = res.get("probe_vs_source_table")
+        vs_best = res.get("vs_best_table")
+        budget = res.get("budget")
+        if score is None:
+            reason = res.get("probe_unavailable") or "unscored"
+            return f"[{stamp}] {tbl} {tool}{cols_s} -> {reason}"
+        delta_s = f" ({delta:+.4f})" if delta is not None else ""
+        best_s = " *best*" if (vs_best is not None and vs_best >= 0) else ""
+        budget_s = f"  [{budget}]" if budget else ""
+        return f"[{stamp}] {tbl} {tool}{cols_s} -> val={score:.4f}{delta_s}{best_s}{budget_s}"
+
+    return f"[{stamp}] {tool}"
+
+
 @dataclass
 class Deps:
     session: RunSession
+    on_event: Callable[[dict[str, Any]], None] | None = None
 
 
 def _record_rejection(ctx, error: Exception) -> None:
@@ -95,16 +201,38 @@ def _record_rejection(ctx, error: Exception) -> None:
         pass
 
 
+def _emit_event(ctx, event: dict[str, Any]) -> None:
+    if ctx is None:
+        return
+    callback = getattr(getattr(ctx, "deps", None), "on_event", None)
+    if callback is None:
+        return
+    try:
+        callback(event)
+    except Exception:  # noqa: BLE001 - progress logging must never break a run
+        pass
+
+
 def _retryable(call, ctx=None):
     from pydantic_ai import ModelRetry
 
     from ..sandbox import SandboxError
 
     try:
-        return call()
+        result = call()
     except (ValueError, FileNotFoundError, SandboxError) as e:
         _record_rejection(ctx, e)
-        if ctx is not None and ctx.max_retries and ctx.retry >= ctx.max_retries:
+        final_reject = bool(ctx is not None and ctx.max_retries and ctx.retry >= ctx.max_retries)
+        _emit_event(
+            ctx,
+            {
+                "event": "retry",
+                "tool": getattr(ctx, "tool_name", None),
+                "error": str(e),
+                "rejected": final_reject,
+            },
+        )
+        if final_reject:
             return {
                 "rejected": True,
                 "attempts": ctx.retry + 1,
@@ -116,6 +244,11 @@ def _retryable(call, ctx=None):
                 ),
             }
         raise ModelRetry(str(e)) from e
+    _emit_event(
+        ctx,
+        {"event": "tool", "tool": getattr(ctx, "tool_name", None), "result": result},
+    )
+    return result
 
 
 KEEP_RECENT_MESSAGES = 16
@@ -181,7 +314,7 @@ def _compact_history(messages: list) -> list:
     return compacted
 
 
-def build_agent(model=DEFAULT_MODEL, *, workflow: str = "general"):
+def build_agent(model: Any = None, *, workflow: str = "general"):
     """Build the feature-discovery agent.
 
     ``workflow="iid"`` exposes the core feature & diagnostic tools.
@@ -193,12 +326,13 @@ def build_agent(model=DEFAULT_MODEL, *, workflow: str = "general"):
         raise ValueError(
             f"unknown agent workflow {workflow!r}; use 'general', 'iid', or 'forecast'"
         )
+    resolved_model = resolve_model(model)
 
     from pydantic_ai import Agent, RunContext
     from pydantic_ai.capabilities import ProcessHistory
 
     agent = Agent(
-        model,
+        resolved_model,
         deps_type=Deps,
         system_prompt=SYSTEM_PROMPT,
         defer_model_check=True,
@@ -424,26 +558,49 @@ def build_agent(model=DEFAULT_MODEL, *, workflow: str = "general"):
         """
         inventory = finalize.run_inventory(ctx.deps.session)
         if inventory is not None:
+            _emit_event(
+                ctx, {"event": "tool", "tool": "finalize_run", "result": inventory}
+            )
             return inventory
         return _retryable(lambda: finalize.finalize_run(ctx.deps.session), ctx)
 
     return agent
 
 
-def run(session: RunSession, prompt: str, model=DEFAULT_MODEL):
+def run(
+    session: RunSession,
+    prompt: str,
+    model: Any = None,
+    *,
+    verbose: bool = False,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+):
     """Drive one feature-discovery agent run and save ``messages.json``."""
     from pydantic_ai import capture_run_messages
     from pydantic_ai.exceptions import UsageLimitExceeded
     from pydantic_ai.messages import ModelMessagesTypeAdapter
     from pydantic_ai.usage import UsageLimits
 
-    agent = build_agent(model, workflow=getattr(session, "workflow", "general"))
+    resolved_model = resolve_model(model)
+    agent = build_agent(resolved_model, workflow=getattr(session, "workflow", "general"))
     journal.mark_started(session.run_dir)
+
+    started = time.monotonic()
+    callback = on_event
+    if callback is None and verbose:
+
+        def _print_event(event: dict[str, Any]) -> None:
+            line = format_progress_event(event, time.monotonic() - started)
+            if line:
+                print(line, flush=True)
+
+        callback = _print_event
+
     with capture_run_messages() as messages:
         try:
             return agent.run_sync(
                 prompt,
-                deps=Deps(session=session),
+                deps=Deps(session=session, on_event=callback),
                 usage_limits=UsageLimits(request_limit=REQUEST_LIMIT),
             )
         except UsageLimitExceeded:

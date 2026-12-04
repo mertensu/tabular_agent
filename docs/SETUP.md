@@ -28,23 +28,32 @@ uv run pytest           # sanity check — the active product/compatibility suit
 
 ## 2. API key and model provider
 
-The public default calls Anthropic directly. Set the provider's key in the
-environment and select its model with `provider:model`:
+`tabular-agent` has **no hardcoded default LLM**. Pass any
+[PydanticAI](https://ai.pydantic.dev/) `provider:model` string to `ta.Agent(...)`
+(or set `TABULAR_AGENT_MODEL`) and export the matching provider API key:
 
 ```bash
 export ANTHROPIC_API_KEY="..."
+# or: export OPENAI_API_KEY="..." / export GEMINI_API_KEY="..."
 ```
 
 ```python
 import tabular_agent as ta
 
-agent = ta.Agent()  # anthropic:claude-opus-5
+agent = ta.Agent(model="anthropic:claude-sonnet-4-6")
+# or: agent = ta.Agent(model="openai:gpt-4.1")
+# or: agent = ta.Agent(model="google-gla:gemini-2.5-pro")
 ```
 
-Other native Pydantic AI providers work the same way: for example,
-`OPENAI_API_KEY` with `ta.Agent(model="openai:gpt-5.2")`, or `GOOGLE_API_KEY`
-with `ta.Agent(model="google:gemini-2.5-flash")`. The full provider/key table is
-in the [README](../README.md#choose-an-llm-provider).
+To avoid repeating `model=` across scripts, export `TABULAR_AGENT_MODEL` once:
+
+```bash
+export TABULAR_AGENT_MODEL="anthropic:claude-sonnet-4-6"
+```
+
+```python
+agent = ta.Agent()  # reads TABULAR_AGENT_MODEL
+```
 
 Historical research runners commonly use the
 [Requesty](https://router.requesty.ai) gateway instead. A model name containing
@@ -56,7 +65,7 @@ cp config.env.example config.env
 ```
 
 ```python
-agent = ta.Agent(model="tensorx/deepseek-v4-flash")
+agent = ta.Agent(model="anthropic/claude-sonnet-4-6")
 ```
 
 `config.env` is gitignored (`*.env`) and is supported only by the Requesty
