@@ -58,10 +58,11 @@ import tempfile
 MAX_STDOUT_CHARS = 2000
 
 # Extra third-party roots allowed on top of the standard library. pandas pulls
-# some of these in lazily at call time (dateutil/pytz for datetimes, the
-# optional accelerators), so they must be importable or ordinary ops break.
+# some of these in lazily at call time (dateutil/pytz for datetimes, __main__
+# when formatting DataFrames via repr/print, and optional accelerators), so
+# they must be importable or ordinary ops break.
 _EXTRA_ALLOWED = [
-    "pandas", "numpy", "scipy",
+    "pandas", "numpy", "scipy", "__main__",
     "dateutil", "pytz", "six", "numexpr", "bottleneck", "pyarrow",
 ]
 
@@ -122,30 +123,35 @@ import numpy as np
 with open("frames.pkl", "rb") as f:
     frames = pickle.load(f)
 
-ALLOWED = set(sys.stdlib_module_names) | set(cfg["extra_allowed"])
-TRAINING = cfg["training_libs"]
-_real_import = builtins.__import__
+def _install_import_guard(allowed_roots, training_libs):
+    real_import = builtins.__import__
 
-def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
-    # A relative import comes from inside a package that was itself checked
-    # when it was imported (``scipy.stats`` does ``from ._x import ...``); its
-    # ``name`` is relative, so the root test below would read it as "".
-    if level > 0:
-        return _real_import(name, globals, locals, fromlist, level)
-    root = name.split(".")[0]
-    if root in TRAINING:
-        raise ImportError(
-            "'%s' is not available in the sandbox: exploration code cannot "
-            "train models or learn state. %s" % (root, TRAINING[root])
-        )
-    if root not in ALLOWED:
-        raise ImportError(
-            "'%s' is not in the sandbox import whitelist. Allowed: pandas, "
-            "numpy, scipy, and the Python standard library." % root
-        )
-    return _real_import(name, globals, locals, fromlist, level)
+    def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        # A relative import comes from inside a package that was itself checked
+        # when it was imported (``scipy.stats`` does ``from ._x import ...``); its
+        # ``name`` is relative, so the root test below would read it as "".
+        if level > 0:
+            return real_import(name, globals, locals, fromlist, level)
+        root = name.split(".")[0]
+        if root in training_libs:
+            raise ImportError(
+                "'%s' is not available in the sandbox: exploration code cannot "
+                "train models or learn state. %s" % (root, training_libs[root])
+            )
+        if root not in allowed_roots:
+            raise ImportError(
+                "'%s' is not in the sandbox import whitelist. Allowed: pandas, "
+                "numpy, scipy, and the Python standard library." % root
+            )
+        return real_import(name, globals, locals, fromlist, level)
 
-builtins.__import__ = _guarded_import
+    builtins.__import__ = _guarded_import
+
+_install_import_guard(
+    frozenset(sys.stdlib_module_names) | frozenset(cfg["extra_allowed"]),
+    dict(cfg["training_libs"]),
+)
+del _install_import_guard
 
 
 def _cap_records(frame, max_rows):
@@ -297,7 +303,6 @@ if len(text) > cap:
     text = text[:cap] + "\n... [stdout truncated]"
 out["stdout"] = text
 
-builtins.__import__ = _real_import
 with open("result.json", "w") as f:
     json.dump(out, f, default=str)
 '''

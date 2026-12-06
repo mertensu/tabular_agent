@@ -153,3 +153,17 @@ def test_child_cannot_read_caller_secrets(monkeypatch):
     )
     result = run_readonly({"df": _df()}, code)["result"]
     assert result == {"ANTHROPIC_API_KEY": None, "SOME_CUSTOM_TOKEN": None}
+
+
+def test_printing_dataframe_works_and_does_not_expose_real_import():
+    # pandas repr(df) imports __main__ internally; printing a DataFrame must succeed
+    # without exposing the unguarded importer on __main__.
+    code = (
+        "def explore(df):\n"
+        "    print(df)\n"
+        "    import __main__\n"
+        "    return hasattr(__main__, '_real_import')"
+    )
+    out = run_readonly({"df": _df()}, code)
+    assert out["result"] is False
+    assert "a" in out["stdout"]
