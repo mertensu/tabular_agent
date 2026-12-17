@@ -57,6 +57,30 @@ import tempfile
 #: full-length column out of the sandbox a chunk at a time.
 MAX_STDOUT_CHARS = 2000
 
+#: Default virtual address-space limit (MiB) applied via ``RLIMIT_AS`` on Linux.
+#: Override globally with ``TABULAR_AGENT_SANDBOX_MEM_MB`` (set ``0`` to disable).
+DEFAULT_MEM_MB = 8192
+MEM_MB_ENV_VAR = "TABULAR_AGENT_SANDBOX_MEM_MB"
+
+
+def _resolve_mem_mb(mem_mb: int | None) -> int:
+    if mem_mb is not None:
+        return int(mem_mb)
+    raw = os.environ.get(MEM_MB_ENV_VAR, "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{MEM_MB_ENV_VAR} must be a non-negative integer (MiB), got {raw!r}"
+            ) from exc
+        if value < 0:
+            raise ValueError(
+                f"{MEM_MB_ENV_VAR} must be >= 0 (0 disables the cap), got {value}"
+            )
+        return value
+    return DEFAULT_MEM_MB
+
 # Extra third-party roots allowed on top of the standard library. pandas pulls
 # some of these in lazily at call time (dateutil/pytz for datetimes, __main__
 # when formatting DataFrames via repr/print, and optional accelerators), so
@@ -333,13 +357,26 @@ def _child_env(work):
     denylist of secret-looking names would miss whatever a user named theirs.
     """
     env = {k: os.environ[k] for k in _INHERITED_ENV if k in os.environ}
-    env.update(HOME=work, TMPDIR=work, TEMP=work, TMP=work, PYTHONUTF8="1")
+    env.update(
+        HOME=work,
+        TMPDIR=work,
+        TEMP=work,
+        TMP=work,
+        PYTHONUTF8="1",
+        # Keep BLAS/OpenMP single-threaded in the child so multi-core Linux
+        # servers do not reserve gigabytes of virtual address space under RLIMIT_AS.
+        OMP_NUM_THREADS="1",
+        OPENBLAS_NUM_THREADS="1",
+        MKL_NUM_THREADS="1",
+        NUMEXPR_NUM_THREADS="1",
+    )
     return env
 
 
 def _run(frames, code, *, mode, func_name, timeout, mem_mb, max_rows, load_out):
     """Shared subprocess driver. ``load_out(work, out)`` reads whatever the
     child wrote for this mode and produces the caller's return value."""
+    resolved_mem_mb = _resolve_mem_mb(mem_mb)
     with tempfile.TemporaryDirectory(prefix="tabular_sandbox_") as work:
         with open(os.path.join(work, "frames.pkl"), "wb") as f:
             pickle.dump(frames, f)
@@ -351,7 +388,7 @@ def _run(frames, code, *, mode, func_name, timeout, mem_mb, max_rows, load_out):
                 "max_rows": int(max_rows),
                 "max_stdout_chars": int(MAX_STDOUT_CHARS),
                 "cpu_s": max(1, int(timeout) + 1),
-                "mem_bytes": int(mem_mb) * 1024 * 1024,
+                "mem_bytes": resolved_mem_mb * 1024 * 1024,
                 "extra_allowed": _EXTRA_ALLOWED,
                 "training_libs": _TRAINING_LIBS,
             }, f)
@@ -392,7 +429,7 @@ def _run(frames, code, *, mode, func_name, timeout, mem_mb, max_rows, load_out):
 
 
 def run_readonly(frames, code, *, func_name="explore", timeout=10.0,
-                 mem_mb=2048, max_rows=200):
+                 mem_mb=None, max_rows=200):
     """Run read-only exploration ``code`` over ``frames``; return result + stdout.
 
     ``frames`` is a ``{name: object}`` namespace. ``code`` must define
@@ -414,7 +451,7 @@ def run_readonly(frames, code, *, func_name="explore", timeout=10.0,
 
 
 def run_transform(df, code, *, func_name="transform_features", timeout=30.0,
-                  mem_mb=2048):
+                  mem_mb=None):
     """Run a stateless ``df -> df`` transform in the sandbox (spec §5.1).
 
     ``code`` must define ``func_name(df)`` (default ``transform_features``)
@@ -436,7 +473,7 @@ def run_transform(df, code, *, func_name="transform_features", timeout=30.0,
                 timeout=timeout, mem_mb=mem_mb, max_rows=0, load_out=load_out)
 
 
-def run_filter(df, code, *, func_name="keep_rows", timeout=30.0, mem_mb=2048):
+def run_filter(df, code, *, func_name="keep_rows", timeout=30.0, mem_mb=None):
     """Run a row-selection predicate in the sandbox; return ``(mask, summary)``.
 
     ``code`` must define ``func_name(df)`` (default ``keep_rows``) returning a

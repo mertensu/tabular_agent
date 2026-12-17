@@ -167,3 +167,27 @@ def test_printing_dataframe_works_and_does_not_expose_real_import():
     out = run_readonly({"df": _df()}, code)
     assert out["result"] is False
     assert "a" in out["stdout"]
+
+
+def test_sandbox_mem_mb_env_override_and_validation(monkeypatch):
+    from tabular_agent.sandbox import DEFAULT_MEM_MB, MEM_MB_ENV_VAR, _resolve_mem_mb
+
+    monkeypatch.delenv(MEM_MB_ENV_VAR, raising=False)
+    assert _resolve_mem_mb(None) == DEFAULT_MEM_MB
+    assert DEFAULT_MEM_MB >= 8192
+    assert _resolve_mem_mb(4096) == 4096
+
+    monkeypatch.setenv(MEM_MB_ENV_VAR, "16384")
+    assert _resolve_mem_mb(None) == 16384
+    assert _resolve_mem_mb(2048) == 2048  # explicit arg wins
+
+    monkeypatch.setenv(MEM_MB_ENV_VAR, "0")
+    assert _resolve_mem_mb(None) == 0
+
+    monkeypatch.setenv(MEM_MB_ENV_VAR, "-1")
+    with pytest.raises(ValueError, match=MEM_MB_ENV_VAR):
+        _resolve_mem_mb(None)
+
+    monkeypatch.setenv(MEM_MB_ENV_VAR, "not_a_number")
+    with pytest.raises(ValueError, match=MEM_MB_ENV_VAR):
+        _resolve_mem_mb(None)
