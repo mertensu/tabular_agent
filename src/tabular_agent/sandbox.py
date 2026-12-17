@@ -98,7 +98,7 @@ try:
 except ImportError:  # non-unix
     resource = None
 
-cfg = json.load(open("config.json"))
+cfg = json.load(open("config.json", encoding="utf-8"))
 
 # Resource caps, best-effort. RLIMIT_AS is unreliable on macOS (numpy/pandas
 # mmap large regions and trip it spuriously), so skip address-space caps there
@@ -303,15 +303,26 @@ if len(text) > cap:
     text = text[:cap] + "\n... [stdout truncated]"
 out["stdout"] = text
 
-with open("result.json", "w") as f:
+with open("result.json", "w", encoding="utf-8") as f:
     json.dump(out, f, default=str)
 '''
 
 
 #: Environment variables the child may inherit. None of them carries a secret;
 #: they are what the interpreter and its libraries need to start and to decode
-#: text (``SYSTEMROOT`` is required by Python itself on Windows).
-_INHERITED_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "PYTHONPATH", "SYSTEMROOT")
+#: text (``SYSTEMROOT``/``WINDIR``/``COMSPEC`` are required by Python on Windows).
+_INHERITED_ENV = (
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "PYTHONPATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "SYSTEMDRIVE",
+)
 
 
 def _child_env(work):
@@ -322,7 +333,7 @@ def _child_env(work):
     denylist of secret-looking names would miss whatever a user named theirs.
     """
     env = {k: os.environ[k] for k in _INHERITED_ENV if k in os.environ}
-    env.update(HOME=work, TMPDIR=work)
+    env.update(HOME=work, TMPDIR=work, TEMP=work, TMP=work, PYTHONUTF8="1")
     return env
 
 
@@ -332,7 +343,7 @@ def _run(frames, code, *, mode, func_name, timeout, mem_mb, max_rows, load_out):
     with tempfile.TemporaryDirectory(prefix="tabular_sandbox_") as work:
         with open(os.path.join(work, "frames.pkl"), "wb") as f:
             pickle.dump(frames, f)
-        with open(os.path.join(work, "config.json"), "w") as f:
+        with open(os.path.join(work, "config.json"), "w", encoding="utf-8") as f:
             json.dump({
                 "mode": mode,
                 "code": code,
@@ -344,14 +355,14 @@ def _run(frames, code, *, mode, func_name, timeout, mem_mb, max_rows, load_out):
                 "extra_allowed": _EXTRA_ALLOWED,
                 "training_libs": _TRAINING_LIBS,
             }, f)
-        with open(os.path.join(work, "_runner.py"), "w") as f:
+        with open(os.path.join(work, "_runner.py"), "w", encoding="utf-8") as f:
             f.write(_RUNNER)
 
         try:
             proc = subprocess.run(
                 [sys.executable, "_runner.py"],
                 cwd=work, env=_child_env(work), timeout=timeout,
-                capture_output=True, text=True,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
         except subprocess.TimeoutExpired:
             raise SandboxError(
@@ -366,7 +377,7 @@ def _run(frames, code, *, mode, func_name, timeout, mem_mb, max_rows, load_out):
             tail = detail[-1] if detail else f"exit code {proc.returncode}"
             raise SandboxError(f"sandboxed code crashed: {tail}")
 
-        with open(result_path) as f:
+        with open(result_path, encoding="utf-8") as f:
             out = json.load(f)
         if not out.get("ok"):
             message = out.get("error", "sandboxed code failed")

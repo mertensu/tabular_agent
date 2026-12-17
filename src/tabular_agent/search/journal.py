@@ -1,7 +1,6 @@
 """run_journal.json — durable, lock-serialized run state."""
 
 import contextlib
-import fcntl
 import functools
 import json
 import os
@@ -9,6 +8,7 @@ import tempfile
 import time
 
 from ..metrics import greater_is_better
+from ._lock import exclusive_file_lock
 
 SCHEMA_VERSION = 2
 
@@ -20,14 +20,8 @@ def journal_path(run_dir: str) -> str:
 @contextlib.contextmanager
 def _write_lock(run_dir: str):
     """Serialize one journal read-modify-write across threads and processes."""
-    os.makedirs(run_dir, exist_ok=True)
-    path = os.path.join(run_dir, ".run-journal.lock")
-    with open(path, "a+") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with exclusive_file_lock(os.path.join(run_dir, ".run-journal.lock"), blocking=True):
+        yield
 
 
 def _serialized_mutation(func):
@@ -52,7 +46,7 @@ def load(run_dir: str) -> dict:
             "log": [],
             "stop": {"refusals": 0, "finalized": False},
         }
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -61,7 +55,7 @@ def _save_unlocked(run_dir: str, journal: dict) -> str:
     os.makedirs(run_dir, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".run-journal.", suffix=".tmp", dir=run_dir, text=True)
     try:
-        with os.fdopen(fd, "w") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(journal, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())

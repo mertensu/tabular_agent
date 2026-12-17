@@ -394,5 +394,5 @@ class RunSession:
         abspath = os.path.abspath(path)
         run_dir = os.path.abspath(self.run_dir)
         if abspath.startswith(run_dir + os.sep):
-            return os.path.relpath(abspath, run_dir)
+            return os.path.relpath(abspath, run_dir).replace("\\", "/")
         return abspath

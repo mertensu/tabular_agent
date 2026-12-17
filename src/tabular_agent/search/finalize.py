@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import shutil
@@ -25,6 +24,7 @@ from ..reporting import (
     write_reports,
 )
 from . import journal, stop
+from ._lock import exclusive_file_lock
 from .ruler import (
     FINAL_FIT_PARAMS,
     RULER_MODEL_TYPE,
@@ -309,16 +309,11 @@ def run_inventory(session: RunSession) -> dict | None:
 @contextlib.contextmanager
 def _finalize_lock(session: RunSession):
     path = os.path.join(session.run_dir, ".finalize.lock")
-    os.makedirs(session.run_dir, exist_ok=True)
-    with open(path, "w") as handle:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ValueError("this run is already finalizing") from exc
-        try:
+    try:
+        with exclusive_file_lock(path, blocking=False):
             yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except BlockingIOError as exc:
+        raise ValueError("this run is already finalizing") from exc
 
 
 def finalize_run(session: RunSession) -> dict:

@@ -506,3 +506,16 @@ def test_forecast_contract_reaches_only_forecast_runs(tmp_path):
     assert "This is a forecast" in text
     assert "fit_history" in text
     assert "fit_future_covariate_window" in text
+
+
+def test_exclusive_file_lock_blocks_and_raises_nonblocking(tmp_path):
+    from tabular_agent.search._lock import exclusive_file_lock
+
+    lock_file = str(tmp_path / "nested" / ".test.lock")
+    with exclusive_file_lock(lock_file, blocking=True):
+        with pytest.raises(BlockingIOError):
+            with exclusive_file_lock(lock_file, blocking=False):
+                pass
+    # Once released, non-blocking acquisition succeeds cleanly.
+    with exclusive_file_lock(lock_file, blocking=False):
+        pass
