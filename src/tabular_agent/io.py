@@ -37,7 +37,8 @@ def save_parquet(df: pd.DataFrame, path: str) -> str:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.tmp.{os.getpid()}"
     df.to_parquet(tmp, index=False)
-    with open(tmp, "rb") as f:
+    # Windows rejects os.fsync() on read-only descriptors (Errno 9), so open r+b.
+    with open(tmp, "r+b") as f:
         os.fsync(f.fileno())
     os.replace(tmp, path)
     return path
