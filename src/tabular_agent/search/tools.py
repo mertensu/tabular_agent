@@ -887,7 +887,7 @@ def filter_rows(
     session: RunSession,
     code: str,
     table: str | None = None,
-    timeout: float = 30.0,
+    timeout: float | None = None,
 ) -> dict:
     """Train-only row filter: drops rows from training only, never replayed at serve."""
     refusal = _refuse_if_finished(session)
@@ -984,7 +984,7 @@ def _check_code_on_serving_rows(
     code: str,
     out_features: pd.DataFrame,
     new_columns: list[str],
-    timeout: float,
+    timeout: float | None,
 ) -> dict | None:
     rows = _serving_rows_at(session, source_path)
     if rows is None:
@@ -1022,7 +1022,7 @@ def transform_features(
     session: RunSession,
     code: str,
     table: str | None = None,
-    timeout: float = 30.0,
+    timeout: float | None = None,
 ) -> dict:
     """Run target-hidden, stateless row-local pandas/numpy code into a new table."""
     refusal = _refuse_if_finished(session)
@@ -1160,9 +1160,16 @@ def compose_tables(
 
     base_cols = set(load_table(base_path).columns)
     work_df = load_table(session.data_path)
-    out, refit_pipe = refit_lineage(
-        composed, work_df, spec, order=session.split_on, streams=run_streams(session)
-    )
+    try:
+        out, refit_pipe = refit_lineage(
+            composed, work_df, spec, order=session.split_on, streams=run_streams(session)
+        )
+    except KeyError as exc:
+        raise ValueError(
+            f"cannot compose {session.rel(add_path)} onto {session.rel(base_path)}: "
+            f"a step requires missing column {exc} (it may have been dropped on "
+            f"{session.rel(base_path)} or created by an uncopied ancestor step)."
+        ) from exc
     new_columns = [c for c in out.columns if c not in base_cols and c != spec.target]
 
     table_id = journal.next_table_id(session.run_dir)
@@ -1236,9 +1243,15 @@ def prune_steps(
 
     before_cols = set(load_table(path).columns)
     work_df = load_table(session.data_path)
-    out, refit_pipe = refit_lineage(
-        pruned, work_df, spec, order=session.split_on, streams=run_streams(session)
-    )
+    try:
+        out, refit_pipe = refit_lineage(
+            pruned, work_df, spec, order=session.split_on, streams=run_streams(session)
+        )
+    except KeyError as exc:
+        raise ValueError(
+            f"cannot prune step(s) {to_drop} from {session.rel(path)}: "
+            f"a later step still requires missing column {exc}."
+        ) from exc
     dropped_columns = sorted(c for c in before_cols if c not in out.columns and c != spec.target)
 
     table_id = journal.next_table_id(session.run_dir)

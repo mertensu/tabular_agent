@@ -477,3 +477,25 @@ def test_history_compaction_keeps_recent_turns_and_shrinks_old_outputs():
     assert compacted[2].parts[0].content["probe_score"] == 0.42
     # Recent turns verbatim
     assert compacted[-1].parts[0].content == f"turn {KEEP_RECENT_MESSAGES - 1}"
+
+
+def test_compose_and_prune_missing_column_raise_retryable_value_error(reg_session):
+    # Branch 1 drops column 'a'; Branch 2 encodes 'a' as categorical.
+    dropped = transform_features(
+        reg_session,
+        "def transform_features(df):\n    return df.drop(columns=['a'])\n",
+    )
+    encoded = fit_encoding(reg_session, ["a"], "categorical")
+
+    # Composing Branch 2 onto Branch 1 must raise ValueError (retryable), not KeyError.
+    with pytest.raises(ValueError, match="missing column"):
+        compose_tables(reg_session, base_table=dropped["table"], add_from=encoded["table"])
+
+    # Pruning the step that created a derived column used by a later encoder also raises ValueError.
+    derived = transform_features(
+        reg_session,
+        "def transform_features(df):\n    out = df.copy()\n    out['ab'] = out['a'].astype(str) + '_' + out['b'].astype(str)\n    return out\n",
+    )
+    encoded_derived = fit_encoding(reg_session, ["ab"], "categorical", table=derived["table"])
+    with pytest.raises(ValueError, match="missing column"):
+        prune_steps(reg_session, table=encoded_derived["table"], drop_steps=[1])

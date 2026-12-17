@@ -191,3 +191,30 @@ def test_sandbox_mem_mb_env_override_and_validation(monkeypatch):
     monkeypatch.setenv(MEM_MB_ENV_VAR, "not_a_number")
     with pytest.raises(ValueError, match=MEM_MB_ENV_VAR):
         _resolve_mem_mb(None)
+
+
+def test_sandbox_timeout_env_override_and_validation(monkeypatch):
+    from tabular_agent.sandbox import (
+        DEFAULT_READONLY_TIMEOUT_S,
+        DEFAULT_TRANSFORM_TIMEOUT_S,
+        TIMEOUT_ENV_VAR,
+        _resolve_timeout,
+    )
+
+    monkeypatch.delenv(TIMEOUT_ENV_VAR, raising=False)
+    assert DEFAULT_TRANSFORM_TIMEOUT_S >= 90.0
+    assert DEFAULT_READONLY_TIMEOUT_S >= 30.0
+    assert _resolve_timeout(None, DEFAULT_TRANSFORM_TIMEOUT_S) == DEFAULT_TRANSFORM_TIMEOUT_S
+    assert _resolve_timeout(12.5, DEFAULT_TRANSFORM_TIMEOUT_S) == 12.5
+
+    monkeypatch.setenv(TIMEOUT_ENV_VAR, "120")
+    assert _resolve_timeout(None, DEFAULT_TRANSFORM_TIMEOUT_S) == 120.0
+    assert _resolve_timeout(15.0, DEFAULT_TRANSFORM_TIMEOUT_S) == 15.0
+
+    monkeypatch.setenv(TIMEOUT_ENV_VAR, "0")
+    with pytest.raises(ValueError, match=TIMEOUT_ENV_VAR):
+        _resolve_timeout(None, DEFAULT_TRANSFORM_TIMEOUT_S)
+
+    monkeypatch.setenv(TIMEOUT_ENV_VAR, "abc")
+    with pytest.raises(ValueError, match=TIMEOUT_ENV_VAR):
+        _resolve_timeout(None, DEFAULT_TRANSFORM_TIMEOUT_S)

@@ -62,6 +62,29 @@ MAX_STDOUT_CHARS = 2000
 DEFAULT_MEM_MB = 8192
 MEM_MB_ENV_VAR = "TABULAR_AGENT_SANDBOX_MEM_MB"
 
+#: Default wall-clock timeouts (seconds) for sandboxed subprocess calls.
+#: Override globally with ``TABULAR_AGENT_SANDBOX_TIMEOUT_S``.
+DEFAULT_READONLY_TIMEOUT_S = 30.0
+DEFAULT_TRANSFORM_TIMEOUT_S = 90.0
+TIMEOUT_ENV_VAR = "TABULAR_AGENT_SANDBOX_TIMEOUT_S"
+
+
+def _resolve_timeout(timeout: float | None, default: float) -> float:
+    if timeout is not None:
+        return float(timeout)
+    raw = os.environ.get(TIMEOUT_ENV_VAR, "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{TIMEOUT_ENV_VAR} must be a positive number of seconds, got {raw!r}"
+            ) from exc
+        if value <= 0:
+            raise ValueError(f"{TIMEOUT_ENV_VAR} must be > 0, got {value}")
+        return value
+    return default
+
 
 def _resolve_mem_mb(mem_mb: int | None) -> int:
     if mem_mb is not None:
@@ -428,7 +451,7 @@ def _run(frames, code, *, mode, func_name, timeout, mem_mb, max_rows, load_out):
         return load_out(work, out)
 
 
-def run_readonly(frames, code, *, func_name="explore", timeout=10.0,
+def run_readonly(frames, code, *, func_name="explore", timeout=None,
                  mem_mb=None, max_rows=200):
     """Run read-only exploration ``code`` over ``frames``; return result + stdout.
 
@@ -444,13 +467,14 @@ def run_readonly(frames, code, *, func_name="explore", timeout=10.0,
     name, or exceptions in the user code. The message carries any teaching hint
     and whatever the code printed before it failed.
     """
-    return _run(frames, code, mode="readonly", func_name=func_name, timeout=timeout,
-                mem_mb=mem_mb, max_rows=max_rows,
+    resolved_timeout = _resolve_timeout(timeout, DEFAULT_READONLY_TIMEOUT_S)
+    return _run(frames, code, mode="readonly", func_name=func_name,
+                timeout=resolved_timeout, mem_mb=mem_mb, max_rows=max_rows,
                 load_out=lambda work, out: {"result": out["result"],
                                             "stdout": out.get("stdout", "")})
 
 
-def run_transform(df, code, *, func_name="transform_features", timeout=30.0,
+def run_transform(df, code, *, func_name="transform_features", timeout=None,
                   mem_mb=None):
     """Run a stateless ``df -> df`` transform in the sandbox (spec §5.1).
 
@@ -469,11 +493,12 @@ def run_transform(df, code, *, func_name="transform_features", timeout=30.0,
             transformed = pickle.load(f)
         return transformed, {k: out[k] for k in ("n_rows", "columns", "new_columns")}
 
+    resolved_timeout = _resolve_timeout(timeout, DEFAULT_TRANSFORM_TIMEOUT_S)
     return _run({"df": df}, code, mode="transform", func_name=func_name,
-                timeout=timeout, mem_mb=mem_mb, max_rows=0, load_out=load_out)
+                timeout=resolved_timeout, mem_mb=mem_mb, max_rows=0, load_out=load_out)
 
 
-def run_filter(df, code, *, func_name="keep_rows", timeout=30.0, mem_mb=None):
+def run_filter(df, code, *, func_name="keep_rows", timeout=None, mem_mb=None):
     """Run a row-selection predicate in the sandbox; return ``(mask, summary)``.
 
     ``code`` must define ``func_name(df)`` (default ``keep_rows``) returning a
@@ -493,5 +518,6 @@ def run_filter(df, code, *, func_name="keep_rows", timeout=30.0, mem_mb=None):
             mask = pickle.load(f)
         return mask, {k: out[k] for k in ("n_rows", "n_kept")}
 
+    resolved_timeout = _resolve_timeout(timeout, DEFAULT_TRANSFORM_TIMEOUT_S)
     return _run({"df": df}, code, mode="filter", func_name=func_name,
-                timeout=timeout, mem_mb=mem_mb, max_rows=0, load_out=load_out)
+                timeout=resolved_timeout, mem_mb=mem_mb, max_rows=0, load_out=load_out)

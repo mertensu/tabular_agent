@@ -7,7 +7,7 @@ from ..sandbox import SandboxError, run_filter
 __all__ = ["select_rows", "SandboxError"]
 
 
-def select_rows(df: pd.DataFrame, code: str, *, timeout: float = 30.0):
+def select_rows(df: pd.DataFrame, code: str, *, timeout: float | None = None):
     """Run agent-written ``keep_rows(df) -> bool Series``; return ``(kept, summary)``."""
     mask, summary = run_filter(df, code, func_name="keep_rows", timeout=timeout)
     kept = df.loc[mask]

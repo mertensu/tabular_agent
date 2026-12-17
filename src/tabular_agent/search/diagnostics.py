@@ -28,7 +28,7 @@ def explore_data(
     session: RunSession,
     code: str,
     table: str | None = None,
-    timeout: float = 10.0,
+    timeout: float | None = None,
 ) -> dict:
     """Fast, CV-free read-only code over a training table's rows (including target).
 
@@ -92,7 +92,7 @@ def explore_residuals(
     session: RunSession,
     code: str,
     table: str | None = None,
-    timeout: float = 10.0,
+    timeout: float | None = None,
 ) -> dict:
     """Read-only code over a table's rows plus cached out-of-fold ruler residuals."""
     spec = session.resolved()
@@ -236,7 +236,7 @@ def _journal_frames(session: RunSession) -> dict:
     return {"tables": tables, "notes": notes, "run": run}
 
 
-def explore_journal(session: RunSession, code: str, timeout: float = 10.0) -> dict:
+def explore_journal(session: RunSession, code: str, timeout: float | None = None) -> dict:
     """Read-only code over this run's table history (``tables``, ``notes``, ``run``)."""
     frames = _journal_frames(session)
     out = run_readonly(frames, code, func_name="explore", timeout=timeout)

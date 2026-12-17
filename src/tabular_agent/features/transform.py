@@ -27,7 +27,7 @@ def _same_values(a: pd.Series, b: pd.Series) -> bool:
     return bool(a.reset_index(drop=True).equals(b.reset_index(drop=True)))
 
 
-def unstable_columns(df, code, out_full, *, timeout=30.0, seed=0):
+def unstable_columns(df, code, out_full, *, timeout=None, seed=0):
     """Columns whose value depends on which other rows are in the frame."""
     n = len(df)
     if n < 4:
@@ -45,7 +45,7 @@ def unstable_columns(df, code, out_full, *, timeout=30.0, seed=0):
     return sorted(set(bad))
 
 
-def transform_features(df, code, *, timeout=30.0, check_stability=True):
+def transform_features(df, code, *, timeout=None, check_stability=True):
     """Run stateless ``df -> df`` ``code`` against ``df``; return ``(df, summary)``."""
     out, summary = run_transform(df, code, func_name="transform_features", timeout=timeout)
     if check_stability:
