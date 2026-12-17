@@ -7,6 +7,8 @@ still be served, given that every one of them was computed from a column that
 does not exist at predict time.
 """
 
+import os
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -117,7 +119,7 @@ def test_a_model_trained_on_them_can_still_be_served(session):
     assert encoded["probe_score"] is not None
 
     finalize_run(session)
-    bundle = load_bundle(session.ctx.path("bundle", "_").rsplit("/", 1)[0])
+    bundle = load_bundle(os.path.dirname(session.ctx.path("bundle", "_")))
 
     raw = load_table(session.data_path).drop(columns=["y"]).head(20)
     preds = predict_bundle(bundle, raw)
