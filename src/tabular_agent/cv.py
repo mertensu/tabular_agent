@@ -87,7 +87,14 @@ def _boundary_cuts(order_sorted, n_blocks: int) -> list[int]:
     return sorted(cuts)
 
 
-def make_folds(y, task_type: str, n_splits: int = 5, seed: int = 42, order=None):
+def make_folds(
+    y,
+    task_type: str,
+    n_splits: int = 5,
+    seed: int = 42,
+    order=None,
+    embargo: float | None = None,
+):
     """Train/validation index pairs.
 
     ``order`` switches strategy. Left ``None``, folds are random (stratified for
@@ -104,6 +111,10 @@ def make_folds(y, task_type: str, n_splits: int = 5, seed: int = 42, order=None)
       assume one per row — ``oof.parquet``'s row alignment, out-of-fold target
       encoding — have to carry NaN through rather than treat a missing prediction
       as a zero.
+
+    When ``embargo`` is positive on an ordered split, training rows within
+    ``embargo`` periods of each validation block's start are purged so
+    forward-window labels cannot overlap the validation fold.
     """
     y = np.asarray(y)
     if order is not None:
@@ -118,10 +129,28 @@ def make_folds(y, task_type: str, n_splits: int = 5, seed: int = 42, order=None)
         pos = np.argsort(order, kind="stable")
         cuts = _boundary_cuts(order[pos], n_splits + 1)
         blocks = np.split(pos, cuts)
-        return [
+        folds = [
             (np.concatenate(blocks[: i + 1]), blocks[i + 1])
             for i in range(n_splits)
         ]
+        if embargo is not None and embargo > 0:
+            from .features._common import to_periods
+
+            periods = to_periods(order)
+            gap = float(embargo)
+            purged = []
+            for tr, va in folds:
+                va_t0 = float(np.nanmin(periods[va]))
+                kept = tr[periods[tr] < va_t0 - gap]
+                if len(kept) > 0:
+                    purged.append((kept, va))
+            if not purged:
+                raise ValueError(
+                    f"embargo={gap:g} purged all training rows in every forward-chaining "
+                    "fold; use a smaller embargo or fewer n_splits."
+                )
+            return purged
+        return folds
 
     if task_type in ("binary", "multiclass"):
         splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=seed)

@@ -213,15 +213,20 @@ def build_report(
                 f"forecast ordered by `{split['split_on']}`, "
                 f"horizon {split.get('forecast_horizon')}"
             )
+            if split.get("embargo"):
+                where += f", embargo {split['embargo']:g}"
         else:
             where = (
                 f"ordered by `{split['split_on']}`"
                 if split.get("split_on")
                 else "random, stratified" if split.get("stratified") else "random"
             )
+            if split.get("embargo"):
+                where += f", embargo {split['embargo']:g}"
         sealed_rows = f" / {split['n_holdout']} holdout" if split.get("n_holdout") else ""
+        purged_rows = f" ({split['n_purged']} purged)" if split.get("n_purged") else ""
         lines.append(
-            f"- **Split:** {split['n_work']} train / {split['n_val']} val{sealed_rows} ({where})"
+            f"- **Split:** {split['n_work']} train / {split['n_val']} val{sealed_rows}{purged_rows} ({where})"
         )
         composition = target_composition(split)
         if composition:

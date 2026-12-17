@@ -147,7 +147,7 @@ Both run the **same unified feature-discovery engine**; they differ only in the 
 
 | | `ta.Agent()` (i.i.d.) | `ta.ForecastingAgent()` (forecast) |
 |---|---|---|
-| Contract | `plan.split_on = False`, 20% sealed holdout by default | `plan.split_on = "<time_col>"` + positive `plan.forecast_horizon` (optional `future_known`, `streams`, `holdout_fraction`) |
+| Contract | `plan.split_on = False`, 20% sealed holdout by default | `plan.split_on = "<time_col>"` + positive `plan.forecast_horizon` (optional `embargo`, `future_known`, `streams`, `holdout_fraction`) |
 | Tools | 11: `inspect_data`, `explore_data`, `explore_residuals`, `explore_journal`, `fit_encoding` (incl. composite keys), `fit_group_stats` (incl. batched stats & relative deviations), `transform_features`, `filter_rows`, `compose_tables`, `prune_steps`, `finalize_run` | Same 11 + `fit_history`, `fit_stream_aggregate`, `fit_future_covariate_window` |
 
 ## How it works

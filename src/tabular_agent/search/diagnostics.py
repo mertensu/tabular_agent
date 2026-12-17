@@ -53,6 +53,7 @@ def _residual_frame(
     n_splits: int,
     seed: int,
     order=None,
+    embargo: float | None = None,
 ) -> pd.DataFrame:
     out = df.copy()
     values = oof.to_numpy()
@@ -73,7 +74,9 @@ def _residual_frame(
 
     fold = np.full(len(out), -1, dtype=int)
     for i, (_, va) in enumerate(
-        make_folds(y, task_type, n_splits=n_splits, seed=seed, order=order)
+        make_folds(
+            y, task_type, n_splits=n_splits, seed=seed, order=order, embargo=embargo
+        )
     ):
         fold[va] = i
     out["fold"] = fold
@@ -108,7 +111,12 @@ def explore_residuals(
         oof = load_table(cache)
     else:
         folds = make_folds(
-            y, spec.task_type, n_splits=spec.n_splits, seed=spec.seed, order=order
+            y,
+            spec.task_type,
+            n_splits=spec.n_splits,
+            seed=spec.seed,
+            order=order,
+            embargo=spec.embargo,
         )
         # Use the search ruler's stopped rounds on this table if available, else 200.
         j = journal.load(session.run_dir)
@@ -139,7 +147,14 @@ def explore_residuals(
         save_parquet(oof, cache)
 
     frame = _residual_frame(
-        df, oof, y, spec.task_type, spec.n_splits, spec.seed, order=order
+        df,
+        oof,
+        y,
+        spec.task_type,
+        spec.n_splits,
+        spec.seed,
+        order=order,
+        embargo=spec.embargo,
     )
     out = run_readonly({"df": frame}, code, func_name="explore", timeout=timeout)
     res = {"table": session.rel(path), "result": out["result"]}

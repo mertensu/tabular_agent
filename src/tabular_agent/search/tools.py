@@ -120,6 +120,7 @@ def _temporal_bounds(session: RunSession, df: pd.DataFrame, spec) -> dict | None
             n_splits=spec.n_splits,
             seed=spec.seed,
             order=df[order].to_numpy(),
+            embargo=spec.embargo,
         )
         periods = to_periods(df[order])
     except Exception:  # noqa: BLE001
@@ -147,7 +148,11 @@ def _temporal_bounds(session: RunSession, df: pd.DataFrame, spec) -> dict | None
     }
     if spec.forecast_horizon is not None:
         bounds["forecast_horizon"] = spec.forecast_horizon
-        bounds["min_history_window"] = round(max(float(spec.forecast_horizon), fold_reach), 3)
+    if spec.embargo is not None:
+        bounds["embargo"] = spec.embargo
+    eff_horizon = spec.effective_history_horizon
+    if eff_horizon is not None:
+        bounds["min_history_window"] = round(max(float(eff_horizon), fold_reach), 3)
     if spec.forecast_length is not None:
         bounds["forecast_length"] = spec.forecast_length
     return bounds
@@ -311,7 +316,12 @@ def fit_encoding(
         y = df[spec.target]
         kwargs["y"] = y
         kwargs["folds"] = make_folds(
-            y, spec.task_type, n_splits=spec.n_splits, seed=spec.seed, order=fold_order(session, df)
+            y,
+            spec.task_type,
+            n_splits=spec.n_splits,
+            seed=spec.seed,
+            order=fold_order(session, df),
+            embargo=spec.embargo,
         )
     train_features, encoder = _fit_encoding(df, columns, method, **kwargs)
 
@@ -401,6 +411,7 @@ def fit_group_stats(
         n_splits=spec.n_splits,
         seed=spec.seed,
         order=fold_order(session, df),
+        embargo=spec.embargo,
     )
     train_features, encoder = _fit_group_stats(
         df, by, value, stat, folds=folds, stats=stats, relative=relative
@@ -517,8 +528,10 @@ def fit_history(
         n_splits=spec.n_splits,
         seed=spec.seed,
         order=fold_order(session, df),
+        embargo=spec.embargo,
     )
-    _refuse_windows_shorter_than_a_block(df[order], folds, windows or (), spec.forecast_horizon)
+    eff_horizon = spec.effective_history_horizon
+    _refuse_windows_shorter_than_a_block(df[order], folds, windows or (), eff_horizon)
     train_features, encoder = _fit_history(
         df,
         by,
@@ -526,7 +539,7 @@ def fit_history(
         order,
         folds=folds,
         keep=keep,
-        forecast_horizon=spec.forecast_horizon,
+        forecast_horizon=eff_horizon,
         windows=windows or (),
     )
 
@@ -692,6 +705,7 @@ def fit_stream_aggregate(
         n_splits=spec.n_splits,
         seed=spec.seed,
         order=fold_order(session, df),
+        embargo=spec.embargo,
     )
     train_features, encoder = _fit_stream_aggregate(
         df, stream_df, encoder, folds=folds, forecast_horizon=spec.forecast_horizon

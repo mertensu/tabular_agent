@@ -120,6 +120,7 @@ class DataPlan:
     objective: str | None = None
     forecast_horizon: float | None = None
     forecast_length: float | None = None
+    embargo: float | None = None
     future_known: list[str] = field(default_factory=list)
     streams: dict[str, dict] = field(default_factory=dict)
     _frame: pd.DataFrame | None = field(default=None, repr=False)
@@ -177,6 +178,7 @@ class DataPlan:
             "target_transform",
             "forecast_horizon",
             "forecast_length",
+            "embargo",
             "future_known",
             "streams",
             "joins",
@@ -213,6 +215,7 @@ class DataPlan:
             "target_transform": self.target_transform,
             "forecast_horizon": self.forecast_horizon,
             "forecast_length": self.forecast_length,
+            "embargo": self.embargo,
             "future_known": list(self.future_known),
             "streams": {name: dict(spec) for name, spec in self.streams.items()},
             "joins": [asdict(join) for join in self.joins],
@@ -270,6 +273,7 @@ class DataPlan:
             "target_transform",
             "forecast_horizon",
             "forecast_length",
+            "embargo",
             "notes",
             "column_notes",
         ):
@@ -374,6 +378,13 @@ class DataPlan:
                 if self.forecast_length
                 else "  (i) forecast_length    (none) — set: plan.forecast_length = <periods>"
             )
+            if self.embargo is not None:
+                lines.append(f"  (i) embargo            {self.embargo:g}")
+            else:
+                lines.append(
+                    "  (i) embargo            (none) — set: plan.embargo = <periods> "
+                    "for delayed/forward-window labels"
+                )
             if self.future_known:
                 lines.append(f"  (i) future_known       {_preview(self.future_known)}")
             else:
@@ -485,6 +496,11 @@ class DataPlan:
                 raise ValueError("the target cannot be future_known")
         if self.streams and not isinstance(self.split_on, str):
             raise ValueError("streams need an ordered split")
+        if self.embargo is not None:
+            if not isinstance(self.split_on, str):
+                raise ValueError("embargo needs an ordered split (plan.split_on = '<time_col>')")
+            if self.embargo <= 0:
+                raise ValueError(f"embargo must be positive, got {self.embargo}")
         if self.split_on is None:
             raise ValueError(
                 "split_on is unconfirmed; set a column for ordered splitting or False for random"
@@ -960,6 +976,7 @@ class Agent:
             plan.split_on is not False
             or plan.forecast_horizon is not None
             or plan.forecast_length is not None
+            or plan.embargo is not None
         ):
             raise ValueError(
                 "Agent is for independent rows and requires plan.split_on = False; "
@@ -986,6 +1003,7 @@ class Agent:
         manifest["workflow"] = self.workflow
         manifest["forecast_horizon"] = plan.forecast_horizon
         manifest["forecast_length"] = plan.forecast_length
+        manifest["embargo"] = plan.embargo
         spec = TaskSpec(
             target=str(plan.target),
             task_type=plan.task_type,
@@ -998,6 +1016,7 @@ class Agent:
             objective=plan.objective,
             forecast_horizon=plan.forecast_horizon,
             forecast_length=plan.forecast_length,
+            embargo=plan.embargo,
         )
         session = RunSession(
             str(run_dir),

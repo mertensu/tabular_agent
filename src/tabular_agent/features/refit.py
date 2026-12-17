@@ -68,6 +68,7 @@ def _refit_encoder(
             n_splits=spec.n_splits,
             seed=spec.seed,
             order=None if order is None else df[order].to_numpy(),
+            embargo=spec.embargo,
         )
 
     if kind == "target":
@@ -117,7 +118,7 @@ def _refit_encoder(
             e["order"],
             folds=folds(),
             keep=e["keep"],
-            forecast_horizon=spec.forecast_horizon,
+            forecast_horizon=spec.effective_history_horizon,
             windows=e["windows"],
         )
     if kind == "stream_aggregate":

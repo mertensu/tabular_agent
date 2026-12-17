@@ -57,6 +57,11 @@ class RunSession:
                 raise ValueError("the forecast workflow requires an ordering column")
             if spec.forecast_horizon is None or spec.forecast_horizon <= 0:
                 raise ValueError("the forecast workflow requires a positive forecast_horizon")
+        if spec.embargo is not None:
+            if spec.embargo <= 0:
+                raise ValueError(f"embargo must be positive, got {spec.embargo}")
+            if split_on is None:
+                raise ValueError("embargo requires an ordered split (split_on must be set)")
 
         self.ctx = RunContext(run_dir)
         journal_path = os.path.join(self.ctx.run_dir, "run_journal.json")
@@ -232,8 +237,40 @@ class RunSession:
                 cut_val = n
             if self.workflow == "forecast" and self.spec.forecast_length:
                 cut_work = self._whole_forecasts(values[order], cut_work, cut_val)
-            val_pos = order[cut_work:cut_val]
-            holdout_pos = order[cut_val:]
+
+            embargo = self.spec.embargo
+            if embargo is not None and embargo > 0:
+                periods = to_periods(values[order])
+                gap = float(embargo)
+                val_t0 = float(periods[cut_work])
+                work_end = int(np.searchsorted(periods[:cut_work], val_t0 - gap, side="left"))
+                if self.holdout_fraction:
+                    holdout_t0 = float(periods[cut_val])
+                    val_end = cut_work + int(
+                        np.searchsorted(
+                            periods[cut_work:cut_val], holdout_t0 - gap, side="left"
+                        )
+                    )
+                else:
+                    val_end = cut_val
+                if work_end < MIN_SPLIT_ROWS:
+                    raise ValueError(
+                        f"embargo={gap:g} before validation leaves only {work_end} training "
+                        f"rows (minimum {MIN_SPLIT_ROWS}); reduce embargo or val_fraction."
+                    )
+                if val_end - cut_work < MIN_SPLIT_ROWS:
+                    raise ValueError(
+                        f"embargo={gap:g} before holdout leaves only {val_end - cut_work} "
+                        f"validation rows (minimum {MIN_SPLIT_ROWS}); reduce embargo or "
+                        "increase val_fraction."
+                    )
+                work_pos = order[:work_end]
+                val_pos = order[cut_work:val_end]
+                holdout_pos = order[cut_val:]
+            else:
+                work_pos = order[:cut_work]
+                val_pos = order[cut_work:cut_val]
+                holdout_pos = order[cut_val:]
         else:
             resolved = self.resolved()
             if resolved.task_type in {"binary", "multiclass"}:
@@ -272,10 +309,12 @@ class RunSession:
                 val_pos = perm[:n_val]
                 holdout_pos = perm[n_val : n_val + n_holdout]
 
-        held = np.zeros(n, dtype=bool)
-        held[val_pos] = True
-        held[holdout_pos] = True
-        save_parquet(df.iloc[np.flatnonzero(~held)].reset_index(drop=True), work_path)
+            held = np.zeros(n, dtype=bool)
+            held[val_pos] = True
+            held[holdout_pos] = True
+            work_pos = np.flatnonzero(~held)
+
+        save_parquet(df.iloc[np.sort(work_pos)].reset_index(drop=True), work_path)
         save_parquet(df.iloc[np.sort(val_pos)].reset_index(drop=True), val_path)
         if self.holdout_fraction:
             save_parquet(df.iloc[np.sort(holdout_pos)].reset_index(drop=True), holdout_path)
@@ -310,8 +349,14 @@ class RunSession:
 
     def split_record(self) -> dict:
         work, val, holdout = self._ensure_split()
+        n_work = len(load_table(work))
         n_val = len(load_table(val))
         n_holdout = len(load_table(holdout)) if holdout else 0
+        n_purged = (
+            max(0, len(load_table(self.source_path)) - n_work - n_val - n_holdout)
+            if self.spec.embargo
+            else 0
+        )
         record = {
             "source_path": self.source_path,
             "workflow": self.workflow,
@@ -323,13 +368,15 @@ class RunSession:
             "split_on": self.split_on,
             "forecast_horizon": self.spec.forecast_horizon,
             "forecast_length": self.spec.forecast_length,
+            "embargo": self.spec.embargo,
             "future_known": list(self.future_known),
             "seed": self.spec.seed,
             "val_fraction": self.val_fraction,
             "holdout_fraction": self.holdout_fraction,
-            "n_work": len(load_table(work)),
+            "n_work": n_work,
             "n_val": n_val,
             "n_holdout": n_holdout,
+            "n_purged": n_purged,
             "val_is_thin": n_val < SMALL_VAL_ROWS,
             "holdout_is_thin": bool(holdout) and n_holdout < SMALL_VAL_ROWS,
         }

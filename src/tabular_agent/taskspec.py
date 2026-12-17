@@ -98,6 +98,12 @@ class TaskSpec:
     #: same columns do not need it. Like the horizon, it is a fact about the
     #: serving contract and the data owner's to state.
     forecast_length: float | None = None
+    #: Purge gap (label-maturity embargo) before validation, holdout, and each
+    #: forward-chaining CV fold, in the ordering column's units (days for
+    #: datetimes). Use for forward-window / delayed-label targets such as
+    #: ``event_next_12w`` (``embargo=84`` days) so training rows whose label
+    #: window overlaps validation or holdout are removed before fitting.
+    embargo: float | None = None
 
 
 @dataclass
@@ -120,6 +126,13 @@ class ResolvedSpec:
     #: and means "no lag offsets are legal".
     forecast_horizon: float | None = None
     forecast_length: float | None = None
+    embargo: float | None = None
+
+    @property
+    def effective_history_horizon(self) -> float | None:
+        """Minimum safe lag for historical target/covariate windows."""
+        vals = [v for v in (self.forecast_horizon, self.embargo) if v is not None]
+        return max(vals) if vals else None
 
 
 def detect_task_type(y: pd.Series) -> str:
@@ -195,6 +208,11 @@ def resolve_taskspec(spec: TaskSpec, y: pd.Series) -> ResolvedSpec:
             f"forecast_length must be positive, got {spec.forecast_length}. It is how "
             "many periods one forecast covers."
         )
+    if spec.embargo is not None and spec.embargo <= 0:
+        raise ValueError(
+            f"embargo must be positive, got {spec.embargo}. It is the label-maturity "
+            "gap purged before validation, holdout, and forward-chaining folds."
+        )
     if objective == "poisson":
         target_transform = "none"
     else:
@@ -212,4 +230,5 @@ def resolve_taskspec(spec: TaskSpec, y: pd.Series) -> ResolvedSpec:
         objective=objective,
         forecast_horizon=spec.forecast_horizon,
         forecast_length=spec.forecast_length,
+        embargo=spec.embargo,
     )

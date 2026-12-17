@@ -37,9 +37,14 @@ def render_brief(session: RunSession) -> str | None:
     ]
     split = j.get("split") or {}
     if split:
+        embargo_note = (
+            f", embargo {split['embargo']:g} ({split.get('n_purged', 0)} rows purged)"
+            if split.get("embargo")
+            else ""
+        )
         lines.append(
             f"Split: {split.get('n_work')} train rows, "
-            f"{split.get('n_val')} held back for validation ({split.get('mode')})."
+            f"{split.get('n_val')} held back for validation ({split.get('mode')}{embargo_note})."
         )
     lines.append(f"Done so far: {len(tables)} feature tables built.")
 
